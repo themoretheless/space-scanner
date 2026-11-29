@@ -10,7 +10,7 @@ mod scenario_common;
 mod toolchains_scenario;
 mod vm_scenario;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use space_clean::{
     clean, coalesce_nested_paths, delete_candidates_permanently_with_progress, revalidate_path,
     scan_rules, trash_paths_batch, CleanProgress, DeleteCandidate, RuleFilter, RuleManager,
@@ -74,94 +74,17 @@ enum Cmd {
         force: bool,
     },
     /// Search scanned tree by name/regex, extension, size, or age
-    Find {
-        path: PathBuf,
-        #[arg(short = 'q', long)]
-        query: Option<String>,
-        #[arg(long)]
-        regex: bool,
-        #[arg(short = 'e', long = "ext", value_delimiter = ',')]
-        exts: Vec<String>,
-        #[arg(long, value_parser = parse_size)]
-        min_size: Option<u64>,
-        #[arg(long, value_parser = parse_size)]
-        max_size: Option<u64>,
-        #[arg(long)]
-        dirs: bool,
-        #[arg(long)]
-        files: bool,
-        #[arg(long)]
-        min_age: Option<u64>,
-        #[arg(long, default_value_t = 50)]
-        limit: usize,
-        #[arg(long)]
-        apparent: bool,
-        #[arg(long)]
-        force: bool,
-    },
+    Find(FindArgs),
     /// Show largest files or folders under a path
-    Largest {
-        path: PathBuf,
-        #[arg(long, default_value_t = 25)]
-        limit: usize,
-        #[arg(long)]
-        dirs: bool,
-        #[arg(long)]
-        apparent: bool,
-        #[arg(long)]
-        force: bool,
-    },
+    Largest(LargestArgs),
     /// Oldest large files (by modification time) under a path
-    Oldest {
-        path: PathBuf,
-        /// Minimum size (bytes, or 10K / 5M / 1G)
-        #[arg(long, value_parser = parse_size, default_value = "100M")]
-        min_size: u64,
-        #[arg(long, default_value_t = 20)]
-        limit: usize,
-        #[arg(long)]
-        apparent: bool,
-        #[arg(long)]
-        force: bool,
-    },
+    Oldest(OldestArgs),
     /// Likely duplicate files (same size and exact name)
-    Dupes {
-        path: PathBuf,
-        /// Minimum file size (bytes, or 10K / 5M / 1G)
-        #[arg(long, value_parser = parse_size, default_value = "1M")]
-        min_size: u64,
-        /// Maximum number of groups to print
-        #[arg(long, default_value_t = 20)]
-        limit: usize,
-        #[arg(long)]
-        apparent: bool,
-        #[arg(long)]
-        force: bool,
-    },
+    Dupes(DupesArgs),
     /// Totals grouped by file extension
-    Exts {
-        path: PathBuf,
-        #[arg(long, default_value_t = 30)]
-        limit: usize,
-        #[arg(long)]
-        apparent: bool,
-        #[arg(long)]
-        force: bool,
-    },
+    Exts(ExtsArgs),
     /// Export a scanned tree as json, json-full, csv, largest-csv, tsv, or svg
-    Export {
-        path: PathBuf,
-        #[arg(long, default_value = "json")]
-        format: String,
-        #[arg(short = 'o', long)]
-        out: Option<PathBuf>,
-        #[arg(long, default_value_t = 100)]
-        limit: usize,
-        #[arg(long)]
-        apparent: bool,
-        #[arg(long)]
-        force: bool,
-    },
+    Export(ExportArgs),
     /// Inspect or clear on-disk scan cache
     Cache {
         #[command(subcommand)]
@@ -206,36 +129,7 @@ enum Cmd {
         limit: usize,
     },
     /// Scan regenerable junk (caches, logs, temp, …)
-    Junk {
-        /// Categories or rule ids (comma-separated). Empty = all enabled.
-        #[arg(short = 'c', long = "category", value_delimiter = ',')]
-        categories: Vec<String>,
-        /// Require tags (AND, comma-separated)
-        #[arg(short = 't', long = "tag", value_delimiter = ',')]
-        tags: Vec<String>,
-        /// Junk kind: logs, temp, cache, browser, packages, …
-        #[arg(short = 'k', long = "kind")]
-        kind: Option<String>,
-        /// Exact danger: low|medium|high|report-only (aliases: safe|caution|dangerous)
-        #[arg(long = "risk")]
-        risk: Option<String>,
-        /// Include rules up to this danger (inclusive)
-        #[arg(long = "max-risk")]
-        max_risk: Option<String>,
-        /// Ignore prefs / YAML defaults — scan every host rule
-        #[arg(long)]
-        all: bool,
-        #[arg(long)]
-        min_age: Option<u64>,
-        /// Actually move findings to Trash (default is dry-run report)
-        #[arg(long)]
-        clean: bool,
-        /// Permanently delete findings instead of moving to Trash (with --clean --yes)
-        #[arg(long)]
-        permanent: bool,
-        #[arg(long)]
-        yes: bool,
-    },
+    Junk(JunkArgs),
     /// Remove files or folders (moves to Trash unless --permanent is passed)
     Rm {
         /// Paths to remove
@@ -248,6 +142,133 @@ enum Cmd {
         #[arg(long)]
         yes: bool,
     },
+}
+
+#[derive(Args)]
+struct FindArgs {
+    path: PathBuf,
+    #[arg(short = 'q', long)]
+    query: Option<String>,
+    #[arg(long)]
+    regex: bool,
+    #[arg(short = 'e', long = "ext", value_delimiter = ',')]
+    exts: Vec<String>,
+    #[arg(long, value_parser = parse_size)]
+    min_size: Option<u64>,
+    #[arg(long, value_parser = parse_size)]
+    max_size: Option<u64>,
+    #[arg(long)]
+    dirs: bool,
+    #[arg(long)]
+    files: bool,
+    #[arg(long)]
+    min_age: Option<u64>,
+    #[arg(long, default_value_t = 50)]
+    limit: usize,
+    #[arg(long)]
+    apparent: bool,
+    #[arg(long)]
+    force: bool,
+}
+
+#[derive(Args)]
+struct LargestArgs {
+    path: PathBuf,
+    #[arg(long, default_value_t = 25)]
+    limit: usize,
+    #[arg(long)]
+    dirs: bool,
+    #[arg(long)]
+    apparent: bool,
+    #[arg(long)]
+    force: bool,
+}
+
+#[derive(Args)]
+struct OldestArgs {
+    path: PathBuf,
+    /// Minimum size (bytes, or 10K / 5M / 1G)
+    #[arg(long, value_parser = parse_size, default_value = "100M")]
+    min_size: u64,
+    #[arg(long, default_value_t = 20)]
+    limit: usize,
+    #[arg(long)]
+    apparent: bool,
+    #[arg(long)]
+    force: bool,
+}
+
+#[derive(Args)]
+struct DupesArgs {
+    path: PathBuf,
+    /// Minimum file size (bytes, or 10K / 5M / 1G)
+    #[arg(long, value_parser = parse_size, default_value = "1M")]
+    min_size: u64,
+    /// Maximum number of groups to print
+    #[arg(long, default_value_t = 20)]
+    limit: usize,
+    #[arg(long)]
+    apparent: bool,
+    #[arg(long)]
+    force: bool,
+}
+
+#[derive(Args)]
+struct ExtsArgs {
+    path: PathBuf,
+    #[arg(long, default_value_t = 30)]
+    limit: usize,
+    #[arg(long)]
+    apparent: bool,
+    #[arg(long)]
+    force: bool,
+}
+
+#[derive(Args)]
+struct ExportArgs {
+    path: PathBuf,
+    #[arg(long, default_value = "json")]
+    format: String,
+    #[arg(short = 'o', long)]
+    out: Option<PathBuf>,
+    #[arg(long, default_value_t = 100)]
+    limit: usize,
+    #[arg(long)]
+    apparent: bool,
+    #[arg(long)]
+    force: bool,
+}
+
+#[derive(Args)]
+struct JunkArgs {
+    /// Categories or rule ids (comma-separated). Empty = all enabled.
+    #[arg(short = 'c', long = "category", value_delimiter = ',')]
+    categories: Vec<String>,
+    /// Require tags (AND, comma-separated)
+    #[arg(short = 't', long = "tag", value_delimiter = ',')]
+    tags: Vec<String>,
+    /// Junk kind: logs, temp, cache, browser, packages, …
+    #[arg(short = 'k', long = "kind")]
+    kind: Option<String>,
+    /// Exact danger: low|medium|high|report-only (aliases: safe|caution|dangerous)
+    #[arg(long = "risk")]
+    risk: Option<String>,
+    /// Include rules up to this danger (inclusive)
+    #[arg(long = "max-risk")]
+    max_risk: Option<String>,
+    /// Ignore prefs / YAML defaults — scan every host rule
+    #[arg(long)]
+    all: bool,
+    #[arg(long)]
+    min_age: Option<u64>,
+    /// Actually move findings to Trash (default is dry-run report)
+    #[arg(long)]
+    clean: bool,
+    /// Permanently delete findings instead of moving to Trash (with --clean --yes)
+    #[arg(long)]
+    permanent: bool,
+    #[arg(long)]
+    yes: bool,
 }
 
 #[derive(Subcommand)]
@@ -310,34 +331,7 @@ enum CacheCmd {
 #[derive(Subcommand)]
 enum RulesCmd {
     /// List rules (search / filter)
-    List {
-        #[arg(short = 'q', long = "query", default_value = "")]
-        query: String,
-        #[arg(short = 'c', long = "category")]
-        category: Option<String>,
-        /// Require tags (AND, comma-separated)
-        #[arg(short = 't', long = "tag", value_delimiter = ',')]
-        tags: Vec<String>,
-        /// Junk kind: logs, temp, cache, …
-        #[arg(short = 'k', long = "kind")]
-        kind: Option<String>,
-        /// Exact danger: low|medium|high|report-only
-        #[arg(long = "risk")]
-        risk: Option<String>,
-        /// Include rules up to this danger
-        #[arg(long = "max-risk")]
-        max_risk: Option<String>,
-        #[arg(long)]
-        enabled: bool,
-        #[arg(long)]
-        disabled: bool,
-        #[arg(long)]
-        overridden: bool,
-        #[arg(long)]
-        all: bool,
-        #[arg(long, default_value_t = 80)]
-        limit: usize,
-    },
+    List(RulesListArgs),
     /// Show manager stats
     Status,
     /// Force-enable rule id(s)
@@ -355,6 +349,36 @@ enum RulesCmd {
     Category { action: CatAction, name: String },
     /// Force a tag on/off/reset
     Tag { action: CatAction, name: String },
+}
+
+#[derive(Args)]
+struct RulesListArgs {
+    #[arg(short = 'q', long = "query", default_value = "")]
+    query: String,
+    #[arg(short = 'c', long = "category")]
+    category: Option<String>,
+    /// Require tags (AND, comma-separated)
+    #[arg(short = 't', long = "tag", value_delimiter = ',')]
+    tags: Vec<String>,
+    /// Junk kind: logs, temp, cache, …
+    #[arg(short = 'k', long = "kind")]
+    kind: Option<String>,
+    /// Exact danger: low|medium|high|report-only
+    #[arg(long = "risk")]
+    risk: Option<String>,
+    /// Include rules up to this danger
+    #[arg(long = "max-risk")]
+    max_risk: Option<String>,
+    #[arg(long)]
+    enabled: bool,
+    #[arg(long)]
+    disabled: bool,
+    #[arg(long)]
+    overridden: bool,
+    #[arg(long)]
+    all: bool,
+    #[arg(long, default_value_t = 80)]
+    limit: usize,
 }
 
 #[derive(Clone, clap::ValueEnum)]
@@ -433,7 +457,7 @@ fn main() {
                 tree.root_path
             );
         }
-        Cmd::Find {
+        Cmd::Find(FindArgs {
             path,
             query,
             regex,
@@ -446,7 +470,7 @@ fn main() {
             limit,
             apparent,
             force,
-        } => {
+        }) => {
             let tree = ctx.load_or_scan(&path, force);
             let mode = if apparent {
                 SizeMode::Apparent
@@ -482,13 +506,13 @@ fn main() {
                 );
             }
         }
-        Cmd::Largest {
+        Cmd::Largest(LargestArgs {
             path,
             limit,
             dirs,
             apparent,
             force,
-        } => {
+        }) => {
             let tree = ctx.load_or_scan(&path, force);
             let mode = if apparent {
                 SizeMode::Apparent
@@ -512,13 +536,13 @@ fn main() {
                 );
             }
         }
-        Cmd::Oldest {
+        Cmd::Oldest(OldestArgs {
             path,
             min_size,
             limit,
             apparent,
             force,
-        } => {
+        }) => {
             let tree = ctx.load_or_scan(&path, force);
             let mode = if apparent {
                 SizeMode::Apparent
@@ -544,13 +568,13 @@ fn main() {
                 );
             }
         }
-        Cmd::Dupes {
+        Cmd::Dupes(DupesArgs {
             path,
             min_size,
             limit,
             apparent,
             force,
-        } => {
+        }) => {
             let tree = ctx.load_or_scan(&path, force);
             let mode = if apparent {
                 SizeMode::Apparent
@@ -582,12 +606,12 @@ fn main() {
                 format_bytes(wasted_total)
             );
         }
-        Cmd::Exts {
+        Cmd::Exts(ExtsArgs {
             path,
             limit,
             apparent,
             force,
-        } => {
+        }) => {
             let tree = ctx.load_or_scan(&path, force);
             let mode = if apparent {
                 SizeMode::Apparent
@@ -613,14 +637,14 @@ fn main() {
                 );
             }
         }
-        Cmd::Export {
+        Cmd::Export(ExportArgs {
             path,
             format,
             out,
             limit,
             apparent,
             force,
-        } => {
+        }) => {
             let tree = ctx.load_or_scan(&path, force);
             let mode = if apparent {
                 SizeMode::Apparent
@@ -704,7 +728,7 @@ fn main() {
                     );
                 }
             }
-            Some(RulesCmd::List {
+            Some(RulesCmd::List(RulesListArgs {
                 query,
                 category,
                 tags,
@@ -716,7 +740,7 @@ fn main() {
                 overridden,
                 all,
                 limit,
-            }) => {
+            })) => {
                 let mgr = ctx.load_rules();
                 let en = if enabled {
                     Some(true)
@@ -927,7 +951,7 @@ fn main() {
                 );
             }
         }
-        Cmd::Junk {
+        Cmd::Junk(JunkArgs {
             categories,
             tags,
             kind,
@@ -938,7 +962,7 @@ fn main() {
             clean: do_clean,
             permanent,
             yes,
-        } => {
+        }) => {
             let mgr = ctx.load_rules();
             let kind = parse_kind_opt(kind.as_deref());
             let risk = parse_risk_opt(risk.as_deref());

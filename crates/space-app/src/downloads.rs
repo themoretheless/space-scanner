@@ -374,8 +374,8 @@ mod tests {
         state.select_installers();
         let selected_names: Vec<_> = state.selected_items().into_iter().map(|i| i.name).collect();
         assert_eq!(selected_names.len(), 2);
-        assert!(selected_names.contains(&"installer.dmg".to_string()));
-        assert!(selected_names.contains(&"Tool.pkg".to_string()));
+        assert!(selected_names.iter().any(|n| n == "installer.dmg"));
+        assert!(selected_names.iter().any(|n| n == "Tool.pkg"));
 
         // Deleting installer.dmg keeps Tool.pkg selected and drops installer.dmg.
         state.remove_paths(&[dir.join("installer.dmg")]);
