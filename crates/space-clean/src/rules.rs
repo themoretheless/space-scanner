@@ -186,18 +186,29 @@ impl JunkKind {
             "browser-cache" => Some(JunkKind::Browser),
             "system" => Some(JunkKind::System),
             "app-data" => Some(JunkKind::AppData),
-            "databases" => Some(JunkKind::Databases),
+            "databases" | "databases-bi" => Some(JunkKind::Databases),
             "ml-models" | "data-science" => Some(JunkKind::Models),
-            "dev" | "ai-agents" | "cloud-devops" | "mobile-embedded" | "testing-ci" => {
+            "dev" | "ai-agents" | "cloud-devops" | "mobile-embedded" | "testing-ci"
+            | "editors-ides" | "build-toolchains" | "devops-infra" | "science-gis-eda" => {
                 Some(JunkKind::Dev)
             }
             "games-downloads" => Some(JunkKind::Downloads),
-            "media-library" | "sample-library" | "media-cache" | "creative-cad" => {
-                Some(JunkKind::Media)
-            }
+            "media-library" | "sample-library" | "media-cache" | "creative-cad"
+            | "audio-video-daw" => Some(JunkKind::Media),
             "vm-disk" | "vm-cache" => Some(JunkKind::Vm),
-            "app-cache" | "caches" | "shader-cache" | "game-cache" | "ml-cache" | "wine-cache"
-            | "messengers" | "electron-cef" | "security-network" => Some(JunkKind::Cache),
+            "app-cache"
+            | "caches"
+            | "shader-cache"
+            | "game-cache"
+            | "ml-cache"
+            | "wine-cache"
+            | "messengers"
+            | "electron-cef"
+            | "security-network"
+            | "sandbox-containers"
+            | "webview-cef"
+            | "gaming-emulators"
+            | "productivity-office" => Some(JunkKind::Cache),
             "report" | "misc" => Some(JunkKind::Other),
             _ => {
                 if cat.contains("log") {

@@ -1032,6 +1032,11 @@ const CATEGORY_GROUPS: &[(&str, &[&str])] = &[
             "ml-cache",
             "vm-cache",
             "wine-cache",
+            "sandbox-containers",
+            "webview-cef",
+            "audio-video-daw",
+            "gaming-emulators",
+            "productivity-office",
         ],
     ),
     (
@@ -1059,6 +1064,11 @@ const CATEGORY_GROUPS: &[(&str, &[&str])] = &[
             "dotnet-projects",
             "language-projects",
             "databases",
+            "editors-ides",
+            "build-toolchains",
+            "devops-infra",
+            "databases-bi",
+            "science-gis-eda",
         ],
     ),
     (
