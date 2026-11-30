@@ -29,7 +29,9 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Check core benchmarks
+        run: cargo check -p space-core --benches --features bench --locked
       - name: Test workspace
         run: cargo test --workspace --exclude space-clean --locked
       - name: Test space-clean (full rule pack)
