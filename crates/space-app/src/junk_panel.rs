@@ -141,18 +141,14 @@ fn prune_nested_group_findings(mut findings: Vec<Finding>) -> Vec<Finding> {
 
 /// Only explicit low-risk non-report-only rules qualify for automatic selection.
 pub fn is_safe_finding(finding: &Finding) -> bool {
-    !finding.report_only
-        && matches!(
-            finding.risk.trim().to_ascii_lowercase().as_str(),
-            "low" | "safe"
-        )
+    !finding.report_only && finding.risk_level() == space_clean::Risk::Low
 }
 
-fn risk_level(risk: &str) -> u8 {
-    match risk.trim().to_ascii_lowercase().as_str() {
-        "high" => 2,
-        "medium" | "caution" => 1,
-        _ => 0,
+fn risk_level_for(finding: &Finding) -> u8 {
+    match finding.risk_level() {
+        space_clean::Risk::High | space_clean::Risk::ReportOnly => 2,
+        space_clean::Risk::Medium => 1,
+        space_clean::Risk::Low => 0,
     }
 }
 
@@ -209,7 +205,7 @@ impl JunkPanelState {
                 "Listed for information — never removed",
             )
         } else {
-            badge(risk_level(&f.risk))
+            badge(risk_level_for(f))
         };
         Some((cat_title(&f.category), label, color, hint))
     }
@@ -501,7 +497,7 @@ impl JunkReport {
                 risk: 0,
             });
             cat.bytes = cat.bytes.saturating_add(finding.bytes);
-            cat.risk = cat.risk.max(risk_level(&finding.risk));
+            cat.risk = cat.risk.max(risk_level_for(finding));
             cat.indices.push(index);
         }
 

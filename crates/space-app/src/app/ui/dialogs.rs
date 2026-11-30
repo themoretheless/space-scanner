@@ -433,7 +433,10 @@ impl SpaceApp {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
-                            .add_enabled(!self.tm_loading && !self.busy, ghost("Refresh"))
+                            .add_enabled(
+                                !self.tm_loading && !self.tm_cleaning,
+                                ghost("Refresh"),
+                            )
                             .clicked()
                         {
                             self.refresh_snapshots();
@@ -494,9 +497,9 @@ impl SpaceApp {
                         self.confirm_tm_clean = false;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let can = remove > 0 && !self.busy && !self.tm_loading;
+                        let can = remove > 0 && !self.tm_cleaning && !self.tm_loading;
                         let label = if tm_n <= 1 {
-                            "Delete snapshot…".to_string()
+                            t("Delete snapshot…").to_string()
                         } else {
                             crate::tr!("Delete {} old…", remove)
                         };
@@ -516,7 +519,7 @@ impl SpaceApp {
                             ui.set_width(ui.available_width());
                             ui.label(
                                 RichText::new(if keep == 0 {
-                                    "Permanently delete this snapshot?".to_string()
+                                    t("Permanently delete this snapshot?").to_string()
                                 } else {
                                     crate::tr!("Permanently delete {} oldest, keep the newest?", remove)
                                 })
@@ -527,11 +530,15 @@ impl SpaceApp {
                             ));
                             ui.add_space(S2);
                             ui.horizontal(|ui| {
-                                if ui.add(secondary("Cancel")).clicked() {
+                                if ui
+                                    .add_enabled(!self.tm_cleaning, secondary("Cancel"))
+                                    .clicked()
+                                {
                                     self.confirm_tm_clean = false;
                                 }
                                 if ui
-                                    .add(
+                                    .add_enabled(
+                                        !self.tm_cleaning,
                                         egui::Button::new(
                                             RichText::new(t("Delete permanently"))
                                                 .color(egui::Color32::WHITE)
@@ -779,11 +786,12 @@ impl SpaceApp {
                         .show(ui, |ui| {
                             ui.label(t("Small-file rollup threshold (KB)"));
                             let mut kb = self.settings.small_file_threshold_kb as i32;
-                            if ui
-                                .add(egui::DragValue::new(&mut kb).range(0..=16_384).speed(16))
-                                .changed()
-                            {
+                            let drag_resp =
+                                ui.add(egui::DragValue::new(&mut kb).range(0..=16_384).speed(16));
+                            if drag_resp.changed() {
                                 self.settings.small_file_threshold_kb = kb.max(0) as u64;
+                            }
+                            if drag_resp.drag_stopped() || drag_resp.lost_focus() {
                                 changed = true;
                             }
                             ui.end_row();
@@ -800,8 +808,11 @@ impl SpaceApp {
                                 } else {
                                     self.settings.scan_threads
                                 };
-                                if ui.add(egui::Slider::new(&mut threads, 1..=16)).changed() {
+                                let slider_resp = ui.add(egui::Slider::new(&mut threads, 1..=16));
+                                if slider_resp.changed() {
                                     self.settings.scan_threads = threads;
+                                }
+                                if slider_resp.drag_stopped() || slider_resp.lost_focus() {
                                     changed = true;
                                 }
                             });
@@ -846,8 +857,11 @@ impl SpaceApp {
 
                             ui.label(t("Insights row limit"));
                             let mut limit = self.settings.largest_limit as i32;
-                            if ui.add(egui::Slider::new(&mut limit, 10..=500)).changed() {
+                            let limit_resp = ui.add(egui::Slider::new(&mut limit, 10..=500));
+                            if limit_resp.changed() {
                                 self.settings.largest_limit = limit.max(10) as usize;
+                            }
+                            if limit_resp.drag_stopped() || limit_resp.lost_focus() {
                                 changed = true;
                             }
                             ui.end_row();
@@ -855,8 +869,11 @@ impl SpaceApp {
                             ui.label(t("Cache lifetime (days)"));
                             ui.horizontal(|ui| {
                                 let mut ttl = self.settings.cache_ttl_days as i32;
-                                if ui.add(egui::Slider::new(&mut ttl, 1..=365)).changed() {
+                                let ttl_resp = ui.add(egui::Slider::new(&mut ttl, 1..=365));
+                                if ttl_resp.changed() {
                                     self.settings.cache_ttl_days = ttl.max(1) as u32;
+                                }
+                                if ttl_resp.drag_stopped() || ttl_resp.lost_focus() {
                                     changed = true;
                                 }
                                 if ui.add(secondary("Clear all")).clicked() {

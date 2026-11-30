@@ -81,7 +81,7 @@ impl SpaceApp {
 
     pub(super) fn rescan_current(&mut self) {
         let Some(tree) = &self.tree else { return };
-        let path = PathBuf::from(&tree.root_path);
+        let path = tree.root_fs_path();
         self.start_scan(path, true);
     }
 
@@ -130,34 +130,12 @@ impl SpaceApp {
         }
     }
 
-    pub(super) fn copy_focus_path(&mut self) {
+    pub(super) fn copy_focus_path(&mut self, ctx: &egui::Context) {
         let Some(tree) = &self.tree else { return };
         let id = self.hovered.or(self.selected).unwrap_or(self.focus);
-        let path = tree.path_string(id);
+        let path = tree.fs_path(id).to_string_lossy().into_owned();
         self.status = crate::tr!("Copied {}", path);
-        self.clipboard_set(&path);
-    }
-
-    pub(super) fn clipboard_set(&self, text: &str) {
-        // egui context clipboard is set from update; stash via arboard-less cmd on macOS.
-        #[cfg(target_os = "macos")]
-        {
-            let _ = std::process::Command::new("pbcopy")
-                .stdin(std::process::Stdio::piped())
-                .spawn()
-                .and_then(|mut c| {
-                    use std::io::Write;
-                    if let Some(mut stdin) = c.stdin.take() {
-                        stdin.write_all(text.as_bytes())?;
-                    }
-                    c.wait()?;
-                    Ok(())
-                });
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = text;
-        }
+        ctx.copy_text(path);
     }
 
     pub(super) fn percent_of_parent(&self, id: NodeId) -> Option<f32> {
@@ -409,8 +387,8 @@ impl SpaceApp {
     pub(super) fn reveal_selected(&self) {
         let Some(tree) = &self.tree else { return };
         let id = self.selected.unwrap_or(self.focus);
-        let path = tree.path_string(id);
-        crate::widgets::reveal_in_os(std::path::Path::new(&path));
+        let path = tree.fs_path(id);
+        crate::widgets::reveal_in_os(&path);
     }
 
     pub(super) fn quick_look_selected(&self) {
@@ -418,8 +396,8 @@ impl SpaceApp {
         let id = self.selected.or(self.hovered).unwrap_or(self.focus);
         if let Some(n) = tree.try_node(id) {
             if !n.synthetic {
-                let path = tree.path_string(id);
-                crate::widgets::quick_look(std::path::Path::new(&path));
+                let path = tree.fs_path(id);
+                crate::widgets::quick_look(&path);
             }
         }
     }
@@ -429,8 +407,8 @@ impl SpaceApp {
         let id = self.selected.or(self.hovered).unwrap_or(self.focus);
         if let Some(n) = tree.try_node(id) {
             if !n.synthetic {
-                let path = tree.path_string(id);
-                crate::widgets::open_in_terminal(std::path::Path::new(&path));
+                let path = tree.fs_path(id);
+                crate::widgets::open_in_terminal(&path);
             }
         }
     }
@@ -490,7 +468,9 @@ impl SpaceApp {
 
     pub(super) fn open_junk_panel(&mut self) {
         self.mode = Mode::Clean;
-        self.start_quick_clean_scan();
+        if !self.junk.loading && !self.downloads.loading {
+            self.start_quick_clean_scan();
+        }
     }
 
     pub(crate) fn start_quick_clean_scan(&mut self) {
@@ -581,8 +561,10 @@ impl SpaceApp {
         self.junk.exclude_paths(&slice);
         self.downloads.exclude_paths(&slice);
         if let Some(tree) = &self.tree {
-            self.review
-                .retain(|&id| !std::path::Path::new(&tree.path_string(id)).starts_with(path));
+            self.review.retain(|&id| {
+                !tree.fs_path(id).starts_with(path)
+                    && !std::path::Path::new(&tree.path_string(id)).starts_with(path)
+            });
         }
     }
 
@@ -677,7 +659,7 @@ impl SpaceApp {
             .filter_map(|id| {
                 let node = tree.try_node(id)?;
                 Some(BasketItem {
-                    path: PathBuf::from(tree.path_string(id)),
+                    path: tree.fs_path(id),
                     bytes: node.size(self.size_mode),
                     is_dir: node.is_dir,
                     junk_guard: None,

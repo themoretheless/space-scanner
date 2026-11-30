@@ -173,9 +173,13 @@ fn run_scan(
     let root_mtime = mtime_secs(&root_meta);
     let mut allowed_devs = HashSet::new();
     allowed_devs.insert(root_dev);
-    // macOS: System + Data often share semantics; include Data if present
-    if let Ok(m) = std::fs::metadata("/System/Volumes/Data") {
-        allowed_devs.insert(device_id(&m));
+    // macOS: When scanning the read-only `/` root volume, APFS firmlinks cross
+    // onto `/System/Volumes/Data` (e.g. `/Users`, `/Applications`, `/Library`).
+    let is_root_scan = root == Path::new("/");
+    if is_root_scan {
+        if let Ok(m) = std::fs::metadata("/System/Volumes/Data") {
+            allowed_devs.insert(device_id(&m));
+        }
     }
 
     // The eight-worker cap outperformed caps of four and sixteen on the
@@ -807,5 +811,80 @@ mod tests {
         let _ = fs::remove_dir_all(&missing);
         let err = scan_blocking(missing).unwrap_err();
         assert!(err.contains("does not exist"));
+    }
+
+    #[test]
+    fn raw_nfd_names_round_trip_through_fs_path_find_path_and_rescan() {
+        let dir = std::env::temp_dir().join(format!("space-scanner-nfd-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let nfd_folder = "re\u{0301}sume\u{0301}";
+        let nfc_folder = "résumé";
+        let sub = dir.join(nfd_folder);
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("big.bin"), vec![1u8; 600 * 1024]).unwrap();
+
+        let mut tree = scan_blocking(dir.clone()).unwrap();
+        let found_nfd = tree.find_path(&sub).expect("find by NFD path");
+        let found_nfc = tree
+            .find_path(&dir.join(nfc_folder))
+            .expect("find by NFC path");
+        assert_eq!(found_nfd, found_nfc);
+        assert_eq!(tree.node(found_nfd).name, nfc_folder);
+        assert!(tree.fs_path(found_nfd).exists());
+
+        // Incremental rescan of an NFD directory must resolve on disk and keep parent sorted.
+        let small_sibling = dir.join("aaa");
+        fs::create_dir_all(&small_sibling).unwrap();
+        fs::write(small_sibling.join("s.bin"), vec![2u8; 600 * 1024]).unwrap();
+        tree = scan_blocking(dir.clone()).unwrap();
+        let sub_id = tree.find_path(&sub).unwrap();
+        fs::write(sub.join("huge.bin"), vec![3u8; 1_500_000]).unwrap();
+        let rescanned = rescan_subtree(&tree, sub_id).expect("rescan NFD folder");
+        let root_children = rescanned.children(rescanned.root);
+        assert_eq!(rescanned.node(root_children[0]).name, nfc_folder);
+
+        // `remove_node` tombstones removed subtree so `largest_entries` never surfaces it.
+        let mut pruned = rescanned.clone();
+        let target_id = pruned.find_path(&sub).unwrap();
+        pruned.remove_node(target_id);
+        let top =
+            crate::tree::largest_entries(&pruned, crate::tree::SizeMode::OnDisk, 10, true, true);
+        assert!(!top.contains(&target_id));
+        for id in top {
+            assert_ne!(pruned.node(id).name, "huge.bin");
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn parse_darwin_name_attr_rejects_underflow_and_oob_offsets() {
+        // Negative offset (would wrap without checked check).
+        let mut bad_neg = vec![0u8; 32];
+        bad_neg[8..12].copy_from_slice(&(-4i32).to_ne_bytes());
+        bad_neg[12..16].copy_from_slice(&4u32.to_ne_bytes());
+        assert!(reader::parse_darwin_name_attr(&bad_neg, 8).is_none());
+
+        // Offset < 8 overlapping attribute descriptor itself.
+        let mut bad_overlap = vec![0u8; 32];
+        bad_overlap[8..12].copy_from_slice(&4i32.to_ne_bytes());
+        bad_overlap[12..16].copy_from_slice(&4u32.to_ne_bytes());
+        assert!(reader::parse_darwin_name_attr(&bad_overlap, 8).is_none());
+
+        // Offset past end of entry.
+        let mut bad_oob = vec![0u8; 24];
+        bad_oob[8..12].copy_from_slice(&64i32.to_ne_bytes());
+        bad_oob[12..16].copy_from_slice(&4u32.to_ne_bytes());
+        assert!(reader::parse_darwin_name_attr(&bad_oob, 8).is_none());
+
+        // Valid attribute record at offset 8 -> string at 16.
+        let mut ok_buf = vec![0u8; 24];
+        ok_buf[8..12].copy_from_slice(&8i32.to_ne_bytes());
+        ok_buf[12..16].copy_from_slice(&6u32.to_ne_bytes());
+        ok_buf[16..22].copy_from_slice(b"hello\0");
+        let (name, next) = reader::parse_darwin_name_attr(&ok_buf, 8).unwrap();
+        assert_eq!(name, b"hello");
+        assert_eq!(next, 16);
     }
 }

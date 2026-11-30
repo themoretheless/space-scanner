@@ -20,7 +20,11 @@ fn main() -> eframe::Result<()> {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let msg = format!("{info}");
-        let _ = std::fs::write("/tmp/space-scanner-panic.log", &msg);
+        if let Some(dirs) = directories::ProjectDirs::from("com", "themoretheless", "SpaceScanner")
+        {
+            let log_path = dirs.cache_dir().join("panic.log");
+            let _ = space_clean::write_atomic(&log_path, msg.as_bytes());
+        }
         eprintln!("space-scanner panic: {msg}");
         default_hook(info);
     }));

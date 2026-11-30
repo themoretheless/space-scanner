@@ -595,6 +595,8 @@ mod click_map_tests {
             hardlink_candidates: 0,
             hardlinks_deduped: 0,
             skipped_roots: Vec::new(),
+            raw_root_bytes: None,
+            raw_names: std::collections::HashMap::new(),
         }
     }
 

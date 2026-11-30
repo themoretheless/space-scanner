@@ -698,55 +698,55 @@ rules:
   delete_mode: contents
   max_depth: 8
 - id: linux-dev-docker-home
-  name: Linux docker-home
-  description: Developer/tool cache at ~/.docker.
+  name: Linux docker-home (report-only)
+  description: Docker CLI home directory (~/.docker); report only because config.json may store registry credentials.
   category: leftovers
   platform: linux
-  risk: low
+  risk: report-only
   default_enabled: false
   min_age_days: 7
   paths:
   - "$HOME/.docker"
-  - "$XDG_CACHE_HOME/.docker"
   delete_mode: contents
   max_depth: 8
+  report_only: true
 - id: linux-dev-podman
-  name: Linux podman
-  description: Developer/tool cache at ~/.local/share/containers.
+  name: Linux podman storage (report-only)
+  description: Podman rootless container and volume storage at ~/.local/share/containers; report only.
   category: vm-disk
   platform: linux
-  risk: low
+  risk: report-only
   default_enabled: false
   min_age_days: 7
   paths:
   - "$HOME/.local/share/containers"
-  - "$XDG_CACHE_HOME/.local/share/containers"
   delete_mode: contents
   max_depth: 8
+  report_only: true
 - id: linux-dev-vagrant
-  name: Linux vagrant
-  description: Developer/tool cache at ~/.vagrant.d/boxes.
+  name: Linux vagrant boxes (report-only)
+  description: Downloaded Vagrant VM boxes at ~/.vagrant.d/boxes; report only.
   category: vm-disk
   platform: linux
-  risk: low
+  risk: report-only
   default_enabled: false
   min_age_days: 7
   paths:
   - "$HOME/.vagrant.d/boxes"
-  - "$XDG_CACHE_HOME/.vagrant.d/boxes"
   delete_mode: contents
   max_depth: 8
+  report_only: true
 - id: linux-dev-minikube
-  name: Linux minikube
-  description: Developer/tool cache at ~/.minikube.
+  name: Linux minikube cache and logs
+  description: Regenerable minikube ISO/tarball caches and logs under ~/.minikube; cluster profiles and certs are preserved.
   category: vm-cache
   platform: linux
-  risk: low
+  risk: medium
   default_enabled: false
   min_age_days: 7
   paths:
-  - "$HOME/.minikube"
-  - "$XDG_CACHE_HOME/.minikube"
+  - "$HOME/.minikube/cache"
+  - "$HOME/.minikube/logs"
   delete_mode: contents
   max_depth: 8
 - id: linux-dev-kubectl
@@ -815,7 +815,7 @@ rules:
   max_depth: 8
 - id: linux-app-zoom
   name: Linux zoom
-  description: Linux app paths for zoom.
+  description: Linux app logs and caches for zoom; user data DBs are preserved.
   category: app-cache
   platform: linux
   risk: low
@@ -823,7 +823,7 @@ rules:
   min_age_days: 7
   paths:
   - "$HOME/.zoom/logs"
-  - "$HOME/.zoom/data"
+  - "$HOME/.cache/zoom"
   delete_mode: contents
   max_depth: 8
 - id: linux-app-steam
@@ -882,15 +882,16 @@ rules:
   delete_mode: contents
   max_depth: 8
 - id: linux-app-firefox
-  name: Linux firefox
-  description: Linux app paths for firefox.
+  name: Linux firefox cache
+  description: Firefox XDG cache directories; ~/.mozilla/firefox profiles, passwords, and bookmarks are preserved.
   category: browser-cache
   platform: linux
   risk: low
   default_enabled: false
   min_age_days: 7
   paths:
-  - "$HOME/.mozilla/firefox"
+  - "$HOME/.cache/mozilla/firefox"
+  - "$XDG_CACHE_HOME/mozilla/firefox"
   delete_mode: contents
   max_depth: 8
 - id: linux-app-chrome
@@ -932,16 +933,16 @@ rules:
   delete_mode: contents
   max_depth: 8
 - id: linux-app-thunderbird
-  name: Linux thunderbird
-  description: Linux app paths for thunderbird.
+  name: Linux thunderbird cache
+  description: Thunderbird XDG cache directory; ~/.thunderbird mail stores, profiles, and keys are preserved.
   category: app-cache
   platform: linux
   risk: low
   default_enabled: false
   min_age_days: 7
   paths:
-  - "$HOME/.thunderbird"
   - "$HOME/.cache/thunderbird"
+  - "$XDG_CACHE_HOME/thunderbird"
   delete_mode: contents
   max_depth: 8
 - id: linux-app-libreoffice
@@ -993,8 +994,8 @@ rules:
   delete_mode: contents
   max_depth: 8
 - id: linux-app-lutris
-  name: Linux lutris
-  description: Linux app paths for lutris.
+  name: Linux lutris cache
+  description: Lutris XDG cache; installed Wine/Proton runners are preserved.
   category: game-cache
   platform: linux
   risk: low
@@ -1002,7 +1003,7 @@ rules:
   min_age_days: 7
   paths:
   - "$HOME/.cache/lutris"
-  - "$HOME/.local/share/lutris/runners"
+  - "$XDG_CACHE_HOME/lutris"
   delete_mode: contents
   max_depth: 8
 - id: linux-app-wine
@@ -1056,17 +1057,18 @@ rules:
   delete_mode: contents
   max_depth: 6
 - id: linux-home--local-share-flatpak
-  name: Home .local/share/flatpak
-  description: Home leftover .local/share/flatpak.
+  name: User Flatpak installation store (report-only)
+  description: Installed user Flatpak runtimes and apps under ~/.local/share/flatpak; report only.
   category: dev
   platform: linux
-  risk: low
+  risk: report-only
   default_enabled: false
   min_age_days: 14
   paths:
   - "$HOME/.local/share/flatpak"
   delete_mode: contents
   max_depth: 6
+  report_only: true
 - id: linux-home--local-share-Trash
   name: Home .local/share/Trash
   description: Home leftover .local/share/Trash.

@@ -102,7 +102,7 @@ pub(crate) fn fold_case(path: &Path) -> PathBuf {
 
 /// Strip the Windows verbatim prefix (`\\?\C:\x` → `C:\x`, `\\?\UNC\srv\s` →
 /// `\\srv\s`) that `canonicalize` adds, so prefixes compare with plain paths.
-pub(crate) fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
     if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
         return PathBuf::from(format!(r"\\{rest}"));
@@ -126,7 +126,7 @@ fn builtin_protected_paths() -> &'static BuiltinProtectionIndex {
     BUILTIN_PROTECTED_PATHS.get_or_init(|| {
         let mut paths: Vec<PathBuf> = never_touch_patterns()
             .into_iter()
-            .filter(|path| !is_filesystem_root(path))
+            .filter(|path| path.is_absolute() && !is_filesystem_root(path))
             .filter_map(|path| normalize(&path).ok())
             .map(|path| fold_case(&path))
             .collect();
@@ -244,16 +244,56 @@ pub(crate) fn canonical_root(path: &Path) -> std::io::Result<Option<PathBuf>> {
 }
 
 pub fn normalize(path: &Path) -> std::io::Result<PathBuf> {
-    // Prefer canonicalize when path exists; otherwise lexical normalize.
-    if path.exists() {
-        let canonical = path.canonicalize()?;
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    if let Ok(canonical) = abs.canonicalize() {
         return Ok(if cfg!(windows) {
             strip_verbatim_prefix(&canonical)
         } else {
             canonical
         });
     }
-    Ok(lexical_normalize(path))
+    // Resolve symlinks in the deepest existing ancestor so non-existent paths
+    // (such as not-yet-created protected directories under a symlinked parent)
+    // still match canonicalized live paths later.
+    let collapsed = lexical_normalize(&abs);
+    let mut probe = collapsed.as_path();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while let Some(parent) = probe.parent() {
+        if let Some(name) = probe.file_name() {
+            if let Ok(canon_probe) = probe.canonicalize() {
+                let mut base = if cfg!(windows) {
+                    strip_verbatim_prefix(&canon_probe)
+                } else {
+                    canon_probe
+                };
+                for comp in tail.into_iter().rev() {
+                    base.push(comp);
+                }
+                return Ok(base);
+            }
+            tail.push(name.to_os_string());
+        }
+        if parent == probe {
+            break;
+        }
+        probe = parent;
+    }
+    if let Ok(canon_root) = probe.canonicalize() {
+        let mut base = if cfg!(windows) {
+            strip_verbatim_prefix(&canon_root)
+        } else {
+            canon_root
+        };
+        for comp in tail.into_iter().rev() {
+            base.push(comp);
+        }
+        return Ok(base);
+    }
+    Ok(collapsed)
 }
 
 fn lexical_normalize(path: &Path) -> PathBuf {
@@ -261,7 +301,12 @@ fn lexical_normalize(path: &Path) -> PathBuf {
     for comp in path.components() {
         match comp {
             Component::ParentDir => {
-                out.pop();
+                if !matches!(
+                    out.components().next_back(),
+                    None | Some(Component::RootDir | Component::Prefix(_))
+                ) {
+                    out.pop();
+                }
             }
             Component::CurDir => {}
             other => out.push(other.as_os_str()),
@@ -306,14 +351,14 @@ pub(crate) fn newest_mtime(path: &Path, own: Option<SystemTime>) -> Option<Syste
 }
 
 /// Age check against a known modification time: true if old enough (or the
-/// filter is disabled). Unknown mtimes pass so other filters decide; future
-/// timestamps never pass.
+/// filter is disabled). Unknown or future timestamps fail closed when an age
+/// threshold is active.
 pub(crate) fn mtime_is_old_enough(modified: Option<SystemTime>, min_age_days: u64) -> bool {
     if min_age_days == 0 {
         return true;
     }
     let Some(modified) = modified else {
-        return true;
+        return false;
     };
     let Ok(elapsed) = modified.elapsed() else {
         return false;
@@ -322,8 +367,9 @@ pub(crate) fn mtime_is_old_enough(modified: Option<SystemTime>, min_age_days: u6
 }
 
 /// Age check: true if the entry is old enough to clean (or age filter disabled).
-/// A directory is as young as the newest entry inside it. Symlinks are judged
-/// by the link itself, never by their target.
+/// A directory is as young as the newest entry inside it: returns `false`
+/// immediately upon encountering any child newer than `min_age_days` without a
+/// blind 50k entry cap. Symlinks are judged by the link itself.
 pub fn is_old_enough(path: &Path, min_age_days: u64) -> bool {
     if min_age_days == 0 {
         return true;
@@ -331,13 +377,21 @@ pub fn is_old_enough(path: &Path, min_age_days: u64) -> bool {
     let Ok(meta) = path.symlink_metadata() else {
         return false;
     };
-    let own = meta.modified().ok();
-    let modified = if meta.is_dir() {
-        newest_mtime(path, own)
-    } else {
-        own
-    };
-    mtime_is_old_enough(modified, min_age_days)
+    if !mtime_is_old_enough(meta.modified().ok(), min_age_days) {
+        return false;
+    }
+    if meta.is_dir() && !meta.file_type().is_symlink() {
+        for entry in walkdir::WalkDir::new(path).follow_links(false).into_iter() {
+            let Ok(entry) = entry else {
+                return false;
+            };
+            let modified = entry.metadata().ok().and_then(|m| m.modified().ok());
+            if !mtime_is_old_enough(modified, min_age_days) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 #[cfg(test)]
@@ -502,5 +556,26 @@ mod tests {
                 "expected safe rule root for {allowed}"
             );
         }
+    }
+
+    #[test]
+    fn unknown_mtime_fails_closed_when_min_age_is_positive() {
+        assert!(mtime_is_old_enough(None, 0));
+        assert!(!mtime_is_old_enough(None, 1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn normalize_resolves_symlinked_ancestor_for_missing_leaf() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("dotfiles-config");
+        let link = dir.path().join(".config");
+        fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        let missing = link.join("gcloud/credentials.db");
+        let normalized = normalize(&missing).unwrap();
+        let expected_base = normalize(&real).unwrap();
+        assert_eq!(normalized, expected_base.join("gcloud/credentials.db"));
     }
 }

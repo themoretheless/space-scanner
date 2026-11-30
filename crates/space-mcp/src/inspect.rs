@@ -18,7 +18,10 @@ fn timestamp(value: std::io::Result<SystemTime>) -> Option<u64> {
 pub fn inspect(path: &Path) -> Result<Value> {
     anyhow::ensure!(path.is_absolute(), "path must be absolute");
     let meta = fs::symlink_metadata(path)?;
-    let canonical = path.canonicalize().ok();
+    let canonical = path
+        .canonicalize()
+        .ok()
+        .map(|p| space_clean::safety::strip_verbatim_prefix(&p));
     let symlink = meta.file_type().is_symlink();
     let kind = if symlink {
         "symlink"
@@ -30,7 +33,10 @@ pub fn inspect(path: &Path) -> Result<Value> {
         "special"
     };
     let modified = timestamp(meta.modified());
-    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
     let allocated: Option<u64> = {
         #[cfg(unix)]
         {

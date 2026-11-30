@@ -478,16 +478,19 @@ fn write_stamp_table(path: &Path, table: &StampTable) -> Result<()> {
     write_atomic(path, &bytes)
 }
 
-/// Write `bytes` to `path` through a temporary sibling and a rename.
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+/// Write `bytes` to `path` through a unique temporary sibling and a rename.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
     fs::create_dir_all(path.parent().context("atomic write: no parent")?)?;
-    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+    let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+    let temporary = path.with_extension(format!("{}.{seq}.tmp", std::process::id()));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)?;
     let result = (|| -> Result<()> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
@@ -1021,6 +1024,13 @@ fn validate_rule(rule: &Rule, source: &Path) -> Result<()> {
                 rule_id
             );
         }
+    }
+    if rule.delete_mode == DeleteMode::Path && !rule.include_globs.is_empty() {
+        bail!(
+            "{}: rule '{}' combines delete_mode: path with include_globs; use delete_mode: contents",
+            source.display(),
+            rule_id
+        );
     }
     Ok(())
 }

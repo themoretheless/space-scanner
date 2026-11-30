@@ -14,6 +14,7 @@ use super::dag::{
     should_skip_entry, unix_link_identity, DirRec, DirVisitDag, FileRec, SkipReason, SmallBucket,
     WorkerShard, MAX_SKIPPED_ROOTS,
 };
+use crate::tree::raw_name_if_distinct;
 
 pub(crate) struct DirTask {
     pub path: PathBuf,
@@ -118,6 +119,12 @@ impl SharedScanEnv {
     }
 }
 
+pub(crate) struct DirStat {
+    pub dev: u64,
+    pub ino: Option<u64>,
+    pub mtime_unix: u64,
+}
+
 pub(crate) struct FileStat {
     pub apparent: u64,
     pub allocated: u64,
@@ -160,16 +167,15 @@ impl DirScanCtx<'_> {
         parent_id: usize,
         child_path: PathBuf,
         name: String,
-        dev: u64,
-        ino: Option<u64>,
-        mtime_unix: u64,
+        raw_name: Option<Box<[u8]>>,
+        stat: DirStat,
     ) {
-        if !self.env.config.cross_mount && !self.env.config.allowed_devs.contains(&dev) {
+        if !self.env.config.cross_mount && !self.env.config.allowed_devs.contains(&stat.dev) {
             self.env.record_skipped_root(&child_path);
             return;
         }
-        if let Some(inode) = ino {
-            if !self.env.dag.visit(dev, inode) {
+        if let Some(inode) = stat.ino {
+            if !self.env.dag.visit(stat.dev, inode) {
                 self.env.record_skipped_root(&child_path);
                 return;
             }
@@ -179,7 +185,8 @@ impl DirScanCtx<'_> {
             id,
             parent: parent_id,
             name,
-            mtime_unix,
+            raw_name,
+            mtime_unix: stat.mtime_unix,
         });
         self.env.pending.fetch_add(1, Ordering::Release);
         self.local.push(DirTask {
@@ -194,6 +201,7 @@ impl DirScanCtx<'_> {
         parent_id: usize,
         dir: &Path,
         name: String,
+        raw_name: Option<Box<[u8]>>,
         stat: FileStat,
         batch: &mut DirBatch,
     ) {
@@ -207,6 +215,7 @@ impl DirScanCtx<'_> {
             self.shard.files.push(FileRec {
                 parent: parent_id,
                 name,
+                raw_name,
                 apparent: stat.apparent,
                 allocated: stat.allocated,
                 mtime_unix: stat.mtime_unix,
@@ -248,6 +257,13 @@ pub(crate) fn scan_directory(
     if ctx.env.config.skip_volumes_prefix
         && dir.starts_with("/Volumes")
         && !ctx.env.config.root.starts_with("/Volumes")
+    {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    if !ctx.env.config.cross_mount
+        && ctx.env.config.root == Path::new("/")
+        && dir == Path::new("/System/Volumes/Data")
     {
         return;
     }
@@ -313,7 +329,18 @@ impl DirReader for PortableReadDir {
                 };
                 let dev = device_id(&meta);
                 let ino = dir_identity(&meta).map(|(_, i)| i);
-                ctx.emit_dir(task.id, ent.path(), display, dev, ino, mtime_secs(&meta));
+                let raw = raw_name_if_distinct(&raw_name, &display);
+                ctx.emit_dir(
+                    task.id,
+                    ent.path(),
+                    display,
+                    raw,
+                    DirStat {
+                        dev,
+                        ino,
+                        mtime_unix: mtime_secs(&meta),
+                    },
+                );
             } else if ft.is_file() {
                 let meta = match ent.metadata() {
                     Ok(m) => m,
@@ -323,10 +350,12 @@ impl DirReader for PortableReadDir {
                     }
                 };
                 let (link_count, dev_ino) = unix_link_identity(&meta);
+                let raw = raw_name_if_distinct(&raw_name, &display);
                 ctx.emit_file(
                     task.id,
                     dir,
                     display,
+                    raw,
                     FileStat {
                         apparent: meta.len(),
                         allocated: allocated_bytes(&meta),
@@ -386,17 +415,26 @@ impl DirReader for DarwinBulkReader<'_> {
             return false;
         };
 
-        let fd = unsafe {
-            libc::open(
-                cpath.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-            )
-        };
-        if fd < 0 {
+        let fd = loop {
+            let raw_fd = unsafe {
+                libc::open(
+                    cpath.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+                )
+            };
+            if raw_fd >= 0 {
+                break raw_fd;
+            }
             let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                if ctx.env.stopped() {
+                    return true;
+                }
+                continue;
+            }
             ctx.env.check_io_error(dir, &err);
             return true;
-        }
+        };
         let fd = DirFd(fd);
 
         let mut attr_list = libc::attrlist {
@@ -420,6 +458,13 @@ impl DirReader for DarwinBulkReader<'_> {
 
         let mut batch = DirBatch::default();
         let mut any_entries = false;
+        let required_common = libc::ATTR_CMN_NAME
+            | libc::ATTR_CMN_OBJTYPE
+            | if ctx.env.config.cross_mount {
+                0
+            } else {
+                libc::ATTR_CMN_DEVID
+            };
 
         loop {
             if ctx.env.stopped() {
@@ -436,6 +481,9 @@ impl DirReader for DarwinBulkReader<'_> {
             };
             if count < 0 {
                 let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
                 let raw = err.raw_os_error();
                 if !any_entries
                     && matches!(
@@ -451,7 +499,6 @@ impl DirReader for DarwinBulkReader<'_> {
             if count == 0 {
                 break;
             }
-            any_entries = true;
 
             let mut offset = 0usize;
             for _ in 0..count {
@@ -486,27 +533,30 @@ impl DirReader for DarwinBulkReader<'_> {
                     let entry_err = read_u32(entry, cur);
                     cur += 4;
                     if entry_err != 0 {
+                        any_entries = true;
                         let io_err = std::io::Error::from_raw_os_error(entry_err as i32);
                         ctx.env.check_io_error(dir, &io_err);
                         continue;
                     }
                 }
 
+                if (ret_common & required_common) != required_common {
+                    if !any_entries {
+                        return false;
+                    }
+                    ctx.env.skipped_errors.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                any_entries = true;
+
                 let mut raw_name_bytes: &[u8] = &[];
                 if (ret_common & libc::ATTR_CMN_NAME) != 0 {
-                    if cur + 8 > entry.len() {
+                    let Some((name_slice, next_cur)) = parse_darwin_name_attr(entry, cur) else {
+                        ctx.env.skipped_errors.fetch_add(1, Ordering::Relaxed);
                         continue;
-                    }
-                    let data_offset = read_i32(entry, cur);
-                    let attr_len = read_u32(entry, cur + 4) as usize;
-                    let str_start = (cur as isize + data_offset as isize) as usize;
-                    let str_end = str_start.saturating_add(attr_len).min(entry.len());
-                    if str_start < str_end {
-                        let raw = &entry[str_start..str_end];
-                        let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-                        raw_name_bytes = &raw[..end];
-                    }
-                    cur += 8;
+                    };
+                    raw_name_bytes = name_slice;
+                    cur = next_cur;
                 }
                 if raw_name_bytes.is_empty() || raw_name_bytes == b"." || raw_name_bytes == b".." {
                     continue;
@@ -617,12 +667,25 @@ impl DirReader for DarwinBulkReader<'_> {
                             }
                         }
                     }
-                    ctx.emit_dir(task.id, child_path, display, dev_id, ino, mtime_unix);
+                    let raw = raw_name_if_distinct(raw_os, &display);
+                    ctx.emit_dir(
+                        task.id,
+                        child_path,
+                        display,
+                        raw,
+                        DirStat {
+                            dev: dev_id,
+                            ino,
+                            mtime_unix,
+                        },
+                    );
                 } else if obj_type == VREG {
+                    let raw = raw_name_if_distinct(raw_os, &display);
                     ctx.emit_file(
                         task.id,
                         dir,
                         display,
+                        raw,
                         FileStat {
                             apparent: data_len,
                             allocated: alloc_size,
@@ -639,6 +702,30 @@ impl DirReader for DarwinBulkReader<'_> {
         ctx.finish_dir(dir, task.id, batch);
         true
     }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn parse_darwin_name_attr(entry: &[u8], cur: usize) -> Option<(&[u8], usize)> {
+    let next_cur = cur.checked_add(8)?;
+    if next_cur > entry.len() {
+        return None;
+    }
+    let data_offset = read_i32(entry, cur);
+    if data_offset < 8 {
+        return None;
+    }
+    let attr_len = read_u32(entry, cur + 4) as usize;
+    let str_start = cur.checked_add(data_offset as usize)?;
+    if str_start >= entry.len() {
+        return None;
+    }
+    let str_end = str_start.saturating_add(attr_len).min(entry.len());
+    if str_start >= str_end {
+        return Some((&[], next_cur));
+    }
+    let raw = &entry[str_start..str_end];
+    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+    Some((&raw[..end], next_cur))
 }
 
 #[cfg(target_os = "macos")]

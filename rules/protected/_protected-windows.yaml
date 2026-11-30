@@ -1,3303 +1,3002 @@
----
-pack: protected-windows
 description: Generated hard deletion guards; do not load as cleanup rules.
+pack: protected-windows
 protections:
-- id: protect-windows-1password-user-data
-  name: Protect 1password User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-1password-data
+  name: Protect 1password Data
   paths:
-  - "%APPDATA%/1password/User Data"
+  - '%LOCALAPPDATA%/1Password/data'
+  platform: windows
   tags:
   - never-delete
   - 1password
-  - user-data
-- id: protect-windows-1password-profiles
-  name: Protect 1password Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-1password-settings
+  name: Protect 1password Settings
   paths:
-  - "%APPDATA%/1password/Profiles"
+  - '%LOCALAPPDATA%/1Password/settings'
+  platform: windows
   tags:
   - never-delete
   - 1password
-  - profiles
-- id: protect-windows-1password-databases
-  name: Protect 1password Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - settings
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-1password-backups
+  name: Protect 1password Backups
   paths:
-  - "%APPDATA%/1password/Databases"
+  - '%APPDATA%/1Password/Backups'
+  platform: windows
   tags:
   - never-delete
   - 1password
-  - databases
-- id: protect-windows-bitwarden-user-data
-  name: Protect bitwarden User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - backups
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-bitwarden-data-json
+  name: Protect bitwarden Data JSON
   paths:
-  - "%APPDATA%/bitwarden/User Data"
+  - '%APPDATA%/Bitwarden/data.json'
+  platform: windows
   tags:
   - never-delete
   - bitwarden
-  - user-data
-- id: protect-windows-bitwarden-profiles
-  name: Protect bitwarden Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - data-json
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-bitwarden-local-storage
+  name: Protect bitwarden Local Storage
   paths:
-  - "%APPDATA%/bitwarden/Profiles"
+  - '%APPDATA%/Bitwarden/Local Storage'
+  platform: windows
   tags:
   - never-delete
   - bitwarden
-  - profiles
-- id: protect-windows-bitwarden-databases
-  name: Protect bitwarden Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - local-storage
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-bitwarden-indexeddb
+  name: Protect bitwarden IndexedDB
   paths:
-  - "%APPDATA%/bitwarden/Databases"
+  - '%APPDATA%/Bitwarden/IndexedDB'
+  platform: windows
   tags:
   - never-delete
   - bitwarden
-  - databases
-- id: protect-windows-keepassxc-user-data
+  - indexeddb
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-keepassxc-user-data
   name: Protect keepassxc User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/keepassxc/User Data"
+  - '%APPDATA%/keepassxc/User Data'
+  platform: windows
   tags:
   - never-delete
   - keepassxc
   - user-data
-- id: protect-windows-keepassxc-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-keepassxc-profiles
   name: Protect keepassxc Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/keepassxc/Profiles"
+  - '%APPDATA%/keepassxc/Profiles'
+  platform: windows
   tags:
   - never-delete
   - keepassxc
   - profiles
-- id: protect-windows-keepassxc-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-keepassxc-databases
   name: Protect keepassxc Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/keepassxc/Databases"
+  - '%APPDATA%/keepassxc/Databases'
+  platform: windows
   tags:
   - never-delete
   - keepassxc
   - databases
-- id: protect-windows-lastpass-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-lastpass-user-data
   name: Protect lastpass User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/lastpass/User Data"
+  - '%APPDATA%/lastpass/User Data'
+  platform: windows
   tags:
   - never-delete
   - lastpass
   - user-data
-- id: protect-windows-lastpass-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-lastpass-profiles
   name: Protect lastpass Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/lastpass/Profiles"
+  - '%APPDATA%/lastpass/Profiles'
+  platform: windows
   tags:
   - never-delete
   - lastpass
   - profiles
-- id: protect-windows-lastpass-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-lastpass-databases
   name: Protect lastpass Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/lastpass/Databases"
+  - '%APPDATA%/lastpass/Databases'
+  platform: windows
   tags:
   - never-delete
   - lastpass
   - databases
-- id: protect-windows-authy-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-authy-user-data
   name: Protect authy User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/authy/User Data"
+  - '%APPDATA%/authy/User Data'
+  platform: windows
   tags:
   - never-delete
   - authy
   - user-data
-- id: protect-windows-authy-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-authy-profiles
   name: Protect authy Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/authy/Profiles"
+  - '%APPDATA%/authy/Profiles'
+  platform: windows
   tags:
   - never-delete
   - authy
   - profiles
-- id: protect-windows-authy-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-authy-databases
   name: Protect authy Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/authy/Databases"
+  - '%APPDATA%/authy/Databases'
+  platform: windows
   tags:
   - never-delete
   - authy
   - databases
-- id: protect-windows-microsoft-authenticator-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-microsoft-authenticator-user-data
   name: Protect microsoft-authenticator User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/microsoft-authenticator/User Data"
+  - '%APPDATA%/microsoft-authenticator/User Data'
+  platform: windows
   tags:
   - never-delete
   - microsoft-authenticator
   - user-data
-- id: protect-windows-microsoft-authenticator-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-microsoft-authenticator-profiles
   name: Protect microsoft-authenticator Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/microsoft-authenticator/Profiles"
+  - '%APPDATA%/microsoft-authenticator/Profiles'
+  platform: windows
   tags:
   - never-delete
   - microsoft-authenticator
   - profiles
-- id: protect-windows-microsoft-authenticator-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-microsoft-authenticator-databases
   name: Protect microsoft-authenticator Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/microsoft-authenticator/Databases"
+  - '%APPDATA%/microsoft-authenticator/Databases'
+  platform: windows
   tags:
   - never-delete
   - microsoft-authenticator
   - databases
-- id: protect-windows-google-authenticator-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-google-authenticator-user-data
   name: Protect google-authenticator User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/google-authenticator/User Data"
+  - '%APPDATA%/google-authenticator/User Data'
+  platform: windows
   tags:
   - never-delete
   - google-authenticator
   - user-data
-- id: protect-windows-google-authenticator-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-google-authenticator-profiles
   name: Protect google-authenticator Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/google-authenticator/Profiles"
+  - '%APPDATA%/google-authenticator/Profiles'
+  platform: windows
   tags:
   - never-delete
   - google-authenticator
   - profiles
-- id: protect-windows-google-authenticator-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-google-authenticator-databases
   name: Protect google-authenticator Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/google-authenticator/Databases"
+  - '%APPDATA%/google-authenticator/Databases'
+  platform: windows
   tags:
   - never-delete
   - google-authenticator
   - databases
-- id: protect-windows-proton-pass-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-proton-pass-user-data
   name: Protect proton-pass User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/proton-pass/User Data"
+  - '%APPDATA%/proton-pass/User Data'
+  platform: windows
   tags:
   - never-delete
   - proton-pass
   - user-data
-- id: protect-windows-proton-pass-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-proton-pass-profiles
   name: Protect proton-pass Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/proton-pass/Profiles"
+  - '%APPDATA%/proton-pass/Profiles'
+  platform: windows
   tags:
   - never-delete
   - proton-pass
   - profiles
-- id: protect-windows-proton-pass-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-proton-pass-databases
   name: Protect proton-pass Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/proton-pass/Databases"
+  - '%APPDATA%/proton-pass/Databases'
+  platform: windows
   tags:
   - never-delete
   - proton-pass
   - databases
-- id: protect-windows-dashlane-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-dashlane-user-data
   name: Protect dashlane User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/dashlane/User Data"
+  - '%APPDATA%/dashlane/User Data'
+  platform: windows
   tags:
   - never-delete
   - dashlane
   - user-data
-- id: protect-windows-dashlane-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-dashlane-profiles
   name: Protect dashlane Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/dashlane/Profiles"
+  - '%APPDATA%/dashlane/Profiles'
+  platform: windows
   tags:
   - never-delete
   - dashlane
   - profiles
-- id: protect-windows-dashlane-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-dashlane-databases
   name: Protect dashlane Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/dashlane/Databases"
+  - '%APPDATA%/dashlane/Databases'
+  platform: windows
   tags:
   - never-delete
   - dashlane
   - databases
-- id: protect-windows-nordpass-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-nordpass-user-data
   name: Protect nordpass User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/nordpass/User Data"
+  - '%APPDATA%/nordpass/User Data'
+  platform: windows
   tags:
   - never-delete
   - nordpass
   - user-data
-- id: protect-windows-nordpass-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-nordpass-profiles
   name: Protect nordpass Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/nordpass/Profiles"
+  - '%APPDATA%/nordpass/Profiles'
+  platform: windows
   tags:
   - never-delete
   - nordpass
   - profiles
-- id: protect-windows-nordpass-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-nordpass-databases
   name: Protect nordpass Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/nordpass/Databases"
+  - '%APPDATA%/nordpass/Databases'
+  platform: windows
   tags:
   - never-delete
   - nordpass
   - databases
-- id: protect-windows-keeper-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-keeper-user-data
   name: Protect keeper User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/keeper/User Data"
+  - '%APPDATA%/keeper/User Data'
+  platform: windows
   tags:
   - never-delete
   - keeper
   - user-data
-- id: protect-windows-keeper-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-keeper-profiles
   name: Protect keeper Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/keeper/Profiles"
+  - '%APPDATA%/keeper/Profiles'
+  platform: windows
   tags:
   - never-delete
   - keeper
   - profiles
-- id: protect-windows-keeper-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-keeper-databases
   name: Protect keeper Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/keeper/Databases"
+  - '%APPDATA%/keeper/Databases'
+  platform: windows
   tags:
   - never-delete
   - keeper
   - databases
-- id: protect-windows-enpass-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-enpass-user-data
   name: Protect enpass User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/enpass/User Data"
+  - '%APPDATA%/enpass/User Data'
+  platform: windows
   tags:
   - never-delete
   - enpass
   - user-data
-- id: protect-windows-enpass-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-enpass-profiles
   name: Protect enpass Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/enpass/Profiles"
+  - '%APPDATA%/enpass/Profiles'
+  platform: windows
   tags:
   - never-delete
   - enpass
   - profiles
-- id: protect-windows-enpass-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-enpass-databases
   name: Protect enpass Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/enpass/Databases"
+  - '%APPDATA%/enpass/Databases'
+  platform: windows
   tags:
   - never-delete
   - enpass
   - databases
-- id: protect-windows-yubico-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-yubico-user-data
   name: Protect yubico User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/yubico/User Data"
+  - '%APPDATA%/yubico/User Data'
+  platform: windows
   tags:
   - never-delete
   - yubico
   - user-data
-- id: protect-windows-yubico-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-yubico-profiles
   name: Protect yubico Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/yubico/Profiles"
+  - '%APPDATA%/yubico/Profiles'
+  platform: windows
   tags:
   - never-delete
   - yubico
   - profiles
-- id: protect-windows-yubico-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-yubico-databases
   name: Protect yubico Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/yubico/Databases"
+  - '%APPDATA%/yubico/Databases'
+  platform: windows
   tags:
   - never-delete
   - yubico
   - databases
-- id: protect-windows-electrum-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-electrum-user-data
   name: Protect electrum User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/electrum/User Data"
+  - '%APPDATA%/electrum/User Data'
+  platform: windows
   tags:
   - never-delete
   - electrum
   - user-data
-- id: protect-windows-electrum-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-electrum-profiles
   name: Protect electrum Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/electrum/Profiles"
+  - '%APPDATA%/electrum/Profiles'
+  platform: windows
   tags:
   - never-delete
   - electrum
   - profiles
-- id: protect-windows-electrum-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-electrum-databases
   name: Protect electrum Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/electrum/Databases"
+  - '%APPDATA%/electrum/Databases'
+  platform: windows
   tags:
   - never-delete
   - electrum
   - databases
-- id: protect-windows-exodus-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-exodus-user-data
   name: Protect exodus User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/exodus/User Data"
+  - '%APPDATA%/exodus/User Data'
+  platform: windows
   tags:
   - never-delete
   - exodus
   - user-data
-- id: protect-windows-exodus-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-exodus-profiles
   name: Protect exodus Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/exodus/Profiles"
+  - '%APPDATA%/exodus/Profiles'
+  platform: windows
   tags:
   - never-delete
   - exodus
   - profiles
-- id: protect-windows-exodus-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-exodus-databases
   name: Protect exodus Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/exodus/Databases"
+  - '%APPDATA%/exodus/Databases'
+  platform: windows
   tags:
   - never-delete
   - exodus
   - databases
-- id: protect-windows-metamask-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-metamask-user-data
   name: Protect metamask User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/metamask/User Data"
+  - '%APPDATA%/metamask/User Data'
+  platform: windows
   tags:
   - never-delete
   - metamask
   - user-data
-- id: protect-windows-metamask-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-metamask-profiles
   name: Protect metamask Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/metamask/Profiles"
+  - '%APPDATA%/metamask/Profiles'
+  platform: windows
   tags:
   - never-delete
   - metamask
   - profiles
-- id: protect-windows-metamask-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-metamask-databases
   name: Protect metamask Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/metamask/Databases"
+  - '%APPDATA%/metamask/Databases'
+  platform: windows
   tags:
   - never-delete
   - metamask
   - databases
-- id: protect-windows-ledger-live-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-ledger-live-user-data
   name: Protect ledger-live User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/ledger-live/User Data"
+  - '%APPDATA%/ledger-live/User Data'
+  platform: windows
   tags:
   - never-delete
   - ledger-live
   - user-data
-- id: protect-windows-ledger-live-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-ledger-live-profiles
   name: Protect ledger-live Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/ledger-live/Profiles"
+  - '%APPDATA%/ledger-live/Profiles'
+  platform: windows
   tags:
   - never-delete
   - ledger-live
   - profiles
-- id: protect-windows-ledger-live-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-ledger-live-databases
   name: Protect ledger-live Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/ledger-live/Databases"
+  - '%APPDATA%/ledger-live/Databases'
+  platform: windows
   tags:
   - never-delete
   - ledger-live
   - databases
-- id: protect-windows-trezor-suite-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-trezor-suite-user-data
   name: Protect trezor-suite User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/trezor-suite/User Data"
+  - '%APPDATA%/trezor-suite/User Data'
+  platform: windows
   tags:
   - never-delete
   - trezor-suite
   - user-data
-- id: protect-windows-trezor-suite-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-trezor-suite-profiles
   name: Protect trezor-suite Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/trezor-suite/Profiles"
+  - '%APPDATA%/trezor-suite/Profiles'
+  platform: windows
   tags:
   - never-delete
   - trezor-suite
   - profiles
-- id: protect-windows-trezor-suite-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-trezor-suite-databases
   name: Protect trezor-suite Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/trezor-suite/Databases"
+  - '%APPDATA%/trezor-suite/Databases'
+  platform: windows
   tags:
   - never-delete
   - trezor-suite
   - databases
-- id: protect-windows-phantom-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-phantom-user-data
   name: Protect phantom User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/phantom/User Data"
+  - '%APPDATA%/phantom/User Data'
+  platform: windows
   tags:
   - never-delete
   - phantom
   - user-data
-- id: protect-windows-phantom-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-phantom-profiles
   name: Protect phantom Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/phantom/Profiles"
+  - '%APPDATA%/phantom/Profiles'
+  platform: windows
   tags:
   - never-delete
   - phantom
   - profiles
-- id: protect-windows-phantom-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-phantom-databases
   name: Protect phantom Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/phantom/Databases"
+  - '%APPDATA%/phantom/Databases'
+  platform: windows
   tags:
   - never-delete
   - phantom
   - databases
-- id: protect-windows-solflare-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-solflare-user-data
   name: Protect solflare User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/solflare/User Data"
+  - '%APPDATA%/solflare/User Data'
+  platform: windows
   tags:
   - never-delete
   - solflare
   - user-data
-- id: protect-windows-solflare-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-solflare-profiles
   name: Protect solflare Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/solflare/Profiles"
+  - '%APPDATA%/solflare/Profiles'
+  platform: windows
   tags:
   - never-delete
   - solflare
   - profiles
-- id: protect-windows-solflare-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-solflare-databases
   name: Protect solflare Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/solflare/Databases"
+  - '%APPDATA%/solflare/Databases'
+  platform: windows
   tags:
   - never-delete
   - solflare
   - databases
-- id: protect-windows-sparrow-wallet-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-sparrow-wallet-user-data
   name: Protect sparrow-wallet User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/sparrow-wallet/User Data"
+  - '%APPDATA%/sparrow-wallet/User Data'
+  platform: windows
   tags:
   - never-delete
   - sparrow-wallet
   - user-data
-- id: protect-windows-sparrow-wallet-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-sparrow-wallet-profiles
   name: Protect sparrow-wallet Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/sparrow-wallet/Profiles"
+  - '%APPDATA%/sparrow-wallet/Profiles'
+  platform: windows
   tags:
   - never-delete
   - sparrow-wallet
   - profiles
-- id: protect-windows-sparrow-wallet-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-sparrow-wallet-databases
   name: Protect sparrow-wallet Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/sparrow-wallet/Databases"
+  - '%APPDATA%/sparrow-wallet/Databases'
+  platform: windows
   tags:
   - never-delete
   - sparrow-wallet
   - databases
-- id: protect-windows-wasabi-wallet-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-wasabi-wallet-user-data
   name: Protect wasabi-wallet User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/wasabi-wallet/User Data"
+  - '%APPDATA%/wasabi-wallet/User Data'
+  platform: windows
   tags:
   - never-delete
   - wasabi-wallet
   - user-data
-- id: protect-windows-wasabi-wallet-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-wasabi-wallet-profiles
   name: Protect wasabi-wallet Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/wasabi-wallet/Profiles"
+  - '%APPDATA%/wasabi-wallet/Profiles'
+  platform: windows
   tags:
   - never-delete
   - wasabi-wallet
   - profiles
-- id: protect-windows-wasabi-wallet-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-wasabi-wallet-databases
   name: Protect wasabi-wallet Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/wasabi-wallet/Databases"
+  - '%APPDATA%/wasabi-wallet/Databases'
+  platform: windows
   tags:
   - never-delete
   - wasabi-wallet
   - databases
-- id: protect-windows-monero-wallet-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-monero-wallet-user-data
   name: Protect monero-wallet User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/monero-wallet/User Data"
+  - '%APPDATA%/monero-wallet/User Data'
+  platform: windows
   tags:
   - never-delete
   - monero-wallet
   - user-data
-- id: protect-windows-monero-wallet-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-monero-wallet-profiles
   name: Protect monero-wallet Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/monero-wallet/Profiles"
+  - '%APPDATA%/monero-wallet/Profiles'
+  platform: windows
   tags:
   - never-delete
   - monero-wallet
   - profiles
-- id: protect-windows-monero-wallet-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-monero-wallet-databases
   name: Protect monero-wallet Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/monero-wallet/Databases"
+  - '%APPDATA%/monero-wallet/Databases'
+  platform: windows
   tags:
   - never-delete
   - monero-wallet
   - databases
-- id: protect-windows-bitcoin-core-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-bitcoin-core-user-data
   name: Protect bitcoin-core User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/bitcoin-core/User Data"
+  - '%APPDATA%/bitcoin-core/User Data'
+  platform: windows
   tags:
   - never-delete
   - bitcoin-core
   - user-data
-- id: protect-windows-bitcoin-core-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-bitcoin-core-profiles
   name: Protect bitcoin-core Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/bitcoin-core/Profiles"
+  - '%APPDATA%/bitcoin-core/Profiles'
+  platform: windows
   tags:
   - never-delete
   - bitcoin-core
   - profiles
-- id: protect-windows-bitcoin-core-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-bitcoin-core-databases
   name: Protect bitcoin-core Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/bitcoin-core/Databases"
+  - '%APPDATA%/bitcoin-core/Databases'
+  platform: windows
   tags:
   - never-delete
   - bitcoin-core
   - databases
-- id: protect-windows-ethereum-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-ethereum-user-data
   name: Protect ethereum User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/ethereum/User Data"
+  - '%APPDATA%/ethereum/User Data'
+  platform: windows
   tags:
   - never-delete
   - ethereum
   - user-data
-- id: protect-windows-ethereum-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-ethereum-profiles
   name: Protect ethereum Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/ethereum/Profiles"
+  - '%APPDATA%/ethereum/Profiles'
+  platform: windows
   tags:
   - never-delete
   - ethereum
   - profiles
-- id: protect-windows-ethereum-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-ethereum-databases
   name: Protect ethereum Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/ethereum/Databases"
+  - '%APPDATA%/ethereum/Databases'
+  platform: windows
   tags:
   - never-delete
   - ethereum
   - databases
-- id: protect-windows-chrome-user-data
-  name: Protect chrome User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-chrome-login-data
+  name: Protect chrome Login Data
   paths:
-  - "%APPDATA%/chrome/User Data"
+  - '%LOCALAPPDATA%/Google/Chrome/User Data/Default/Login Data'
+  platform: windows
   tags:
   - never-delete
   - chrome
-  - user-data
-- id: protect-windows-chrome-profiles
-  name: Protect chrome Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - login-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-chrome-bookmarks
+  name: Protect chrome Bookmarks
   paths:
-  - "%APPDATA%/chrome/Profiles"
+  - '%LOCALAPPDATA%/Google/Chrome/User Data/Default/Bookmarks'
+  platform: windows
   tags:
   - never-delete
   - chrome
-  - profiles
-- id: protect-windows-chrome-databases
-  name: Protect chrome Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - bookmarks
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-chrome-local-storage
+  name: Protect chrome Local Storage
   paths:
-  - "%APPDATA%/chrome/Databases"
+  - '%LOCALAPPDATA%/Google/Chrome/User Data/Default/Local Storage'
+  platform: windows
   tags:
   - never-delete
   - chrome
-  - databases
-- id: protect-windows-chromium-user-data
-  name: Protect chromium User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - local-storage
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-chromium-login-data
+  name: Protect chromium Login Data
   paths:
-  - "%APPDATA%/chromium/User Data"
+  - '%LOCALAPPDATA%/Chromium/User Data/Default/Login Data'
+  platform: windows
   tags:
   - never-delete
   - chromium
-  - user-data
-- id: protect-windows-chromium-profiles
-  name: Protect chromium Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - login-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-chromium-bookmarks
+  name: Protect chromium Bookmarks
   paths:
-  - "%APPDATA%/chromium/Profiles"
+  - '%LOCALAPPDATA%/Chromium/User Data/Default/Bookmarks'
+  platform: windows
   tags:
   - never-delete
   - chromium
-  - profiles
-- id: protect-windows-chromium-databases
-  name: Protect chromium Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - bookmarks
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-chromium-local-storage
+  name: Protect chromium Local Storage
   paths:
-  - "%APPDATA%/chromium/Databases"
+  - '%LOCALAPPDATA%/Chromium/User Data/Default/Local Storage'
+  platform: windows
   tags:
   - never-delete
   - chromium
-  - databases
-- id: protect-windows-firefox-user-data
-  name: Protect firefox User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - local-storage
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-firefox-profiles-ini
+  name: Protect firefox profiles-ini
   paths:
-  - "%APPDATA%/firefox/User Data"
+  - '%APPDATA%/Mozilla/Firefox/profiles.ini'
+  platform: windows
   tags:
   - never-delete
   - firefox
-  - user-data
-- id: protect-windows-firefox-profiles
-  name: Protect firefox Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - profiles-ini
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-firefox-installs-ini
+  name: Protect firefox installs-ini
   paths:
-  - "%APPDATA%/firefox/Profiles"
+  - '%APPDATA%/Mozilla/Firefox/installs.ini'
+  platform: windows
   tags:
   - never-delete
   - firefox
-  - profiles
-- id: protect-windows-firefox-databases
-  name: Protect firefox Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - installs-ini
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-firefox-profile-groups
+  name: Protect firefox Profile Groups
   paths:
-  - "%APPDATA%/firefox/Databases"
+  - '%APPDATA%/Mozilla/Firefox/Profile Groups'
+  platform: windows
   tags:
   - never-delete
   - firefox
-  - databases
-- id: protect-windows-safari-user-data
+  - profile-groups
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-safari-user-data
   name: Protect safari User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/safari/User Data"
+  - '%APPDATA%/safari/User Data'
+  platform: windows
   tags:
   - never-delete
   - safari
   - user-data
-- id: protect-windows-safari-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-safari-profiles
   name: Protect safari Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/safari/Profiles"
+  - '%APPDATA%/safari/Profiles'
+  platform: windows
   tags:
   - never-delete
   - safari
   - profiles
-- id: protect-windows-safari-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-safari-databases
   name: Protect safari Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/safari/Databases"
+  - '%APPDATA%/safari/Databases'
+  platform: windows
   tags:
   - never-delete
   - safari
   - databases
-- id: protect-windows-edge-user-data
-  name: Protect edge User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-edge-login-data
+  name: Protect edge Login Data
   paths:
-  - "%APPDATA%/edge/User Data"
+  - '%LOCALAPPDATA%/Microsoft/Edge/User Data/Default/Login Data'
+  platform: windows
   tags:
   - never-delete
   - edge
-  - user-data
-- id: protect-windows-edge-profiles
-  name: Protect edge Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - login-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-edge-bookmarks
+  name: Protect edge Bookmarks
   paths:
-  - "%APPDATA%/edge/Profiles"
+  - '%LOCALAPPDATA%/Microsoft/Edge/User Data/Default/Bookmarks'
+  platform: windows
   tags:
   - never-delete
   - edge
-  - profiles
-- id: protect-windows-edge-databases
-  name: Protect edge Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - bookmarks
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-edge-local-storage
+  name: Protect edge Local Storage
   paths:
-  - "%APPDATA%/edge/Databases"
+  - '%LOCALAPPDATA%/Microsoft/Edge/User Data/Default/Local Storage'
+  platform: windows
   tags:
   - never-delete
   - edge
-  - databases
-- id: protect-windows-brave-user-data
-  name: Protect brave User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - local-storage
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-brave-login-data
+  name: Protect brave Login Data
   paths:
-  - "%APPDATA%/brave/User Data"
+  - '%LOCALAPPDATA%/BraveSoftware/Brave-Browser/User Data/Default/Login Data'
+  platform: windows
   tags:
   - never-delete
   - brave
-  - user-data
-- id: protect-windows-brave-profiles
-  name: Protect brave Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - login-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-brave-bookmarks
+  name: Protect brave Bookmarks
   paths:
-  - "%APPDATA%/brave/Profiles"
+  - '%LOCALAPPDATA%/BraveSoftware/Brave-Browser/User Data/Default/Bookmarks'
+  platform: windows
   tags:
   - never-delete
   - brave
-  - profiles
-- id: protect-windows-brave-databases
-  name: Protect brave Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - bookmarks
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-brave-local-storage
+  name: Protect brave Local Storage
   paths:
-  - "%APPDATA%/brave/Databases"
+  - '%LOCALAPPDATA%/BraveSoftware/Brave-Browser/User Data/Default/Local Storage'
+  platform: windows
   tags:
   - never-delete
   - brave
-  - databases
-- id: protect-windows-vivaldi-user-data
-  name: Protect vivaldi User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - local-storage
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-vivaldi-login-data
+  name: Protect vivaldi Login Data
   paths:
-  - "%APPDATA%/vivaldi/User Data"
+  - '%LOCALAPPDATA%/Vivaldi/User Data/Default/Login Data'
+  platform: windows
   tags:
   - never-delete
   - vivaldi
-  - user-data
-- id: protect-windows-vivaldi-profiles
-  name: Protect vivaldi Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - login-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-vivaldi-bookmarks
+  name: Protect vivaldi Bookmarks
   paths:
-  - "%APPDATA%/vivaldi/Profiles"
+  - '%LOCALAPPDATA%/Vivaldi/User Data/Default/Bookmarks'
+  platform: windows
   tags:
   - never-delete
   - vivaldi
-  - profiles
-- id: protect-windows-vivaldi-databases
-  name: Protect vivaldi Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - bookmarks
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-vivaldi-local-storage
+  name: Protect vivaldi Local Storage
   paths:
-  - "%APPDATA%/vivaldi/Databases"
+  - '%LOCALAPPDATA%/Vivaldi/User Data/Default/Local Storage'
+  platform: windows
   tags:
   - never-delete
   - vivaldi
-  - databases
-- id: protect-windows-opera-user-data
+  - local-storage
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-opera-user-data
   name: Protect opera User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/opera/User Data"
+  - '%APPDATA%/opera/User Data'
+  platform: windows
   tags:
   - never-delete
   - opera
   - user-data
-- id: protect-windows-opera-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-opera-profiles
   name: Protect opera Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/opera/Profiles"
+  - '%APPDATA%/opera/Profiles'
+  platform: windows
   tags:
   - never-delete
   - opera
   - profiles
-- id: protect-windows-opera-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-opera-databases
   name: Protect opera Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/opera/Databases"
+  - '%APPDATA%/opera/Databases'
+  platform: windows
   tags:
   - never-delete
   - opera
   - databases
-- id: protect-windows-tor-browser-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-tor-browser-user-data
   name: Protect tor-browser User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/tor-browser/User Data"
+  - '%APPDATA%/tor-browser/User Data'
+  platform: windows
   tags:
   - never-delete
   - tor-browser
   - user-data
-- id: protect-windows-tor-browser-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-tor-browser-profiles
   name: Protect tor-browser Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/tor-browser/Profiles"
+  - '%APPDATA%/tor-browser/Profiles'
+  platform: windows
   tags:
   - never-delete
   - tor-browser
   - profiles
-- id: protect-windows-tor-browser-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-tor-browser-databases
   name: Protect tor-browser Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/tor-browser/Databases"
+  - '%APPDATA%/tor-browser/Databases'
+  platform: windows
   tags:
   - never-delete
   - tor-browser
   - databases
-- id: protect-windows-arc-user-data
-  name: Protect arc User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-arc-login-data
+  name: Protect arc Login Data
   paths:
-  - "%APPDATA%/arc/User Data"
+  - '%LOCALAPPDATA%/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/Default/Login Data'
+  platform: windows
   tags:
   - never-delete
   - arc
-  - user-data
-- id: protect-windows-arc-profiles
-  name: Protect arc Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - login-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-arc-bookmarks
+  name: Protect arc Bookmarks
   paths:
-  - "%APPDATA%/arc/Profiles"
+  - '%LOCALAPPDATA%/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/Default/Bookmarks'
+  platform: windows
   tags:
   - never-delete
   - arc
-  - profiles
-- id: protect-windows-arc-databases
-  name: Protect arc Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - bookmarks
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-arc-local-storage
+  name: Protect arc Local Storage
   paths:
-  - "%APPDATA%/arc/Databases"
+  - '%LOCALAPPDATA%/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/Default/Local Storage'
+  platform: windows
   tags:
   - never-delete
   - arc
-  - databases
-- id: protect-windows-thunderbird-user-data
-  name: Protect thunderbird User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - local-storage
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-thunderbird-profiles-ini
+  name: Protect thunderbird profiles-ini
   paths:
-  - "%APPDATA%/thunderbird/User Data"
+  - '%APPDATA%/Thunderbird/profiles.ini'
+  platform: windows
   tags:
   - never-delete
   - thunderbird
-  - user-data
-- id: protect-windows-thunderbird-profiles
-  name: Protect thunderbird Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - profiles-ini
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-thunderbird-installs-ini
+  name: Protect thunderbird installs-ini
   paths:
-  - "%APPDATA%/thunderbird/Profiles"
+  - '%APPDATA%/Thunderbird/installs.ini'
+  platform: windows
   tags:
   - never-delete
   - thunderbird
-  - profiles
-- id: protect-windows-thunderbird-databases
-  name: Protect thunderbird Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - installs-ini
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-thunderbird-imapmail
+  name: Protect thunderbird ImapMail
   paths:
-  - "%APPDATA%/thunderbird/Databases"
+  - '%APPDATA%/Thunderbird/Profiles/default/ImapMail'
+  platform: windows
   tags:
   - never-delete
   - thunderbird
-  - databases
-- id: protect-windows-outlook-user-data
+  - imapmail
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-outlook-user-data
   name: Protect outlook User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/outlook/User Data"
+  - '%APPDATA%/outlook/User Data'
+  platform: windows
   tags:
   - never-delete
   - outlook
   - user-data
-- id: protect-windows-outlook-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-outlook-profiles
   name: Protect outlook Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/outlook/Profiles"
+  - '%APPDATA%/outlook/Profiles'
+  platform: windows
   tags:
   - never-delete
   - outlook
   - profiles
-- id: protect-windows-outlook-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-outlook-databases
   name: Protect outlook Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/outlook/Databases"
+  - '%APPDATA%/outlook/Databases'
+  platform: windows
   tags:
   - never-delete
   - outlook
   - databases
-- id: protect-windows-proton-mail-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-proton-mail-user-data
   name: Protect proton-mail User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/proton-mail/User Data"
+  - '%APPDATA%/proton-mail/User Data'
+  platform: windows
   tags:
   - never-delete
   - proton-mail
   - user-data
-- id: protect-windows-proton-mail-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-proton-mail-profiles
   name: Protect proton-mail Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/proton-mail/Profiles"
+  - '%APPDATA%/proton-mail/Profiles'
+  platform: windows
   tags:
   - never-delete
   - proton-mail
   - profiles
-- id: protect-windows-proton-mail-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-proton-mail-databases
   name: Protect proton-mail Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/proton-mail/Databases"
+  - '%APPDATA%/proton-mail/Databases'
+  platform: windows
   tags:
   - never-delete
   - proton-mail
   - databases
-- id: protect-windows-mailbird-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-mailbird-user-data
   name: Protect mailbird User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/mailbird/User Data"
+  - '%APPDATA%/mailbird/User Data'
+  platform: windows
   tags:
   - never-delete
   - mailbird
   - user-data
-- id: protect-windows-mailbird-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-mailbird-profiles
   name: Protect mailbird Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/mailbird/Profiles"
+  - '%APPDATA%/mailbird/Profiles'
+  platform: windows
   tags:
   - never-delete
   - mailbird
   - profiles
-- id: protect-windows-mailbird-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-mailbird-databases
   name: Protect mailbird Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/mailbird/Databases"
+  - '%APPDATA%/mailbird/Databases'
+  platform: windows
   tags:
   - never-delete
   - mailbird
   - databases
-- id: protect-windows-spark-mail-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-spark-mail-user-data
   name: Protect spark-mail User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/spark-mail/User Data"
+  - '%APPDATA%/spark-mail/User Data'
+  platform: windows
   tags:
   - never-delete
   - spark-mail
   - user-data
-- id: protect-windows-spark-mail-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-spark-mail-profiles
   name: Protect spark-mail Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/spark-mail/Profiles"
+  - '%APPDATA%/spark-mail/Profiles'
+  platform: windows
   tags:
   - never-delete
   - spark-mail
   - profiles
-- id: protect-windows-spark-mail-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-spark-mail-databases
   name: Protect spark-mail Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/spark-mail/Databases"
+  - '%APPDATA%/spark-mail/Databases'
+  platform: windows
   tags:
   - never-delete
   - spark-mail
   - databases
-- id: protect-windows-airmail-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-airmail-user-data
   name: Protect airmail User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/airmail/User Data"
+  - '%APPDATA%/airmail/User Data'
+  platform: windows
   tags:
   - never-delete
   - airmail
   - user-data
-- id: protect-windows-airmail-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-airmail-profiles
   name: Protect airmail Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/airmail/Profiles"
+  - '%APPDATA%/airmail/Profiles'
+  platform: windows
   tags:
   - never-delete
   - airmail
   - profiles
-- id: protect-windows-airmail-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-airmail-databases
   name: Protect airmail Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/airmail/Databases"
+  - '%APPDATA%/airmail/Databases'
+  platform: windows
   tags:
   - never-delete
   - airmail
   - databases
-- id: protect-windows-mailspring-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-mailspring-user-data
   name: Protect mailspring User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/mailspring/User Data"
+  - '%APPDATA%/mailspring/User Data'
+  platform: windows
   tags:
   - never-delete
   - mailspring
   - user-data
-- id: protect-windows-mailspring-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-mailspring-profiles
   name: Protect mailspring Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/mailspring/Profiles"
+  - '%APPDATA%/mailspring/Profiles'
+  platform: windows
   tags:
   - never-delete
   - mailspring
   - profiles
-- id: protect-windows-mailspring-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-mailspring-databases
   name: Protect mailspring Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/mailspring/Databases"
+  - '%APPDATA%/mailspring/Databases'
+  platform: windows
   tags:
   - never-delete
   - mailspring
   - databases
-- id: protect-windows-signal-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-signal-user-data
   name: Protect signal User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/signal/User Data"
+  - '%APPDATA%/signal/User Data'
+  platform: windows
   tags:
   - never-delete
   - signal
   - user-data
-- id: protect-windows-signal-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-signal-profiles
   name: Protect signal Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/signal/Profiles"
+  - '%APPDATA%/signal/Profiles'
+  platform: windows
   tags:
   - never-delete
   - signal
   - profiles
-- id: protect-windows-signal-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-signal-databases
   name: Protect signal Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/signal/Databases"
+  - '%APPDATA%/signal/Databases'
+  platform: windows
   tags:
   - never-delete
   - signal
   - databases
-- id: protect-windows-telegram-user-data
-  name: Protect telegram User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-telegram-account-keys
+  name: Protect telegram Account Keys
   paths:
-  - "%APPDATA%/telegram/User Data"
+  - '%APPDATA%/Telegram Desktop/tdata/key_datas'
+  platform: windows
   tags:
   - never-delete
   - telegram
-  - user-data
-- id: protect-windows-telegram-profiles
-  name: Protect telegram Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - account-keys
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-telegram-d877f783d5d3ef8c
+  name: Protect telegram D877F783D5D3EF8C
   paths:
-  - "%APPDATA%/telegram/Profiles"
+  - '%APPDATA%/Telegram Desktop/tdata/D877F783D5D3EF8C'
+  platform: windows
   tags:
   - never-delete
   - telegram
-  - profiles
-- id: protect-windows-telegram-databases
-  name: Protect telegram Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - d877f783d5d3ef8c
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-telegram-settings
+  name: Protect telegram Settings
   paths:
-  - "%APPDATA%/telegram/Databases"
+  - '%APPDATA%/Telegram Desktop/tdata/settings1'
+  platform: windows
   tags:
   - never-delete
   - telegram
-  - databases
-- id: protect-windows-whatsapp-user-data
+  - settings
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-whatsapp-user-data
   name: Protect whatsapp User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/whatsapp/User Data"
+  - '%APPDATA%/whatsapp/User Data'
+  platform: windows
   tags:
   - never-delete
   - whatsapp
   - user-data
-- id: protect-windows-whatsapp-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-whatsapp-profiles
   name: Protect whatsapp Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/whatsapp/Profiles"
+  - '%APPDATA%/whatsapp/Profiles'
+  platform: windows
   tags:
   - never-delete
   - whatsapp
   - profiles
-- id: protect-windows-whatsapp-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-whatsapp-databases
   name: Protect whatsapp Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/whatsapp/Databases"
+  - '%APPDATA%/whatsapp/Databases'
+  platform: windows
   tags:
   - never-delete
   - whatsapp
   - databases
-- id: protect-windows-element-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-element-user-data
   name: Protect element User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/element/User Data"
+  - '%APPDATA%/element/User Data'
+  platform: windows
   tags:
   - never-delete
   - element
   - user-data
-- id: protect-windows-element-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-element-profiles
   name: Protect element Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/element/Profiles"
+  - '%APPDATA%/element/Profiles'
+  platform: windows
   tags:
   - never-delete
   - element
   - profiles
-- id: protect-windows-element-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-element-databases
   name: Protect element Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/element/Databases"
+  - '%APPDATA%/element/Databases'
+  platform: windows
   tags:
   - never-delete
   - element
   - databases
-- id: protect-windows-discord-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-discord-user-data
   name: Protect discord User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/discord/User Data"
+  - '%APPDATA%/discord/User Data'
+  platform: windows
   tags:
   - never-delete
   - discord
   - user-data
-- id: protect-windows-discord-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-discord-profiles
   name: Protect discord Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/discord/Profiles"
+  - '%APPDATA%/discord/Profiles'
+  platform: windows
   tags:
   - never-delete
   - discord
   - profiles
-- id: protect-windows-discord-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-discord-databases
   name: Protect discord Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/discord/Databases"
+  - '%APPDATA%/discord/Databases'
+  platform: windows
   tags:
   - never-delete
   - discord
   - databases
-- id: protect-windows-slack-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-slack-user-data
   name: Protect slack User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/slack/User Data"
+  - '%APPDATA%/slack/User Data'
+  platform: windows
   tags:
   - never-delete
   - slack
   - user-data
-- id: protect-windows-slack-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-slack-profiles
   name: Protect slack Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/slack/Profiles"
+  - '%APPDATA%/slack/Profiles'
+  platform: windows
   tags:
   - never-delete
   - slack
   - profiles
-- id: protect-windows-slack-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-slack-databases
   name: Protect slack Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/slack/Databases"
+  - '%APPDATA%/slack/Databases'
+  platform: windows
   tags:
   - never-delete
   - slack
   - databases
-- id: protect-windows-teams-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-teams-user-data
   name: Protect teams User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/teams/User Data"
+  - '%APPDATA%/teams/User Data'
+  platform: windows
   tags:
   - never-delete
   - teams
   - user-data
-- id: protect-windows-teams-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-teams-profiles
   name: Protect teams Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/teams/Profiles"
+  - '%APPDATA%/teams/Profiles'
+  platform: windows
   tags:
   - never-delete
   - teams
   - profiles
-- id: protect-windows-teams-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-teams-databases
   name: Protect teams Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/teams/Databases"
+  - '%APPDATA%/teams/Databases'
+  platform: windows
   tags:
   - never-delete
   - teams
   - databases
-- id: protect-windows-zoom-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-zoom-user-data
   name: Protect zoom User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/zoom/User Data"
+  - '%APPDATA%/zoom/User Data'
+  platform: windows
   tags:
   - never-delete
   - zoom
   - user-data
-- id: protect-windows-zoom-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-zoom-profiles
   name: Protect zoom Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/zoom/Profiles"
+  - '%APPDATA%/zoom/Profiles'
+  platform: windows
   tags:
   - never-delete
   - zoom
   - profiles
-- id: protect-windows-zoom-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-zoom-databases
   name: Protect zoom Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/zoom/Databases"
+  - '%APPDATA%/zoom/Databases'
+  platform: windows
   tags:
   - never-delete
   - zoom
   - databases
-- id: protect-windows-skype-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-skype-user-data
   name: Protect skype User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/skype/User Data"
+  - '%APPDATA%/skype/User Data'
+  platform: windows
   tags:
   - never-delete
   - skype
   - user-data
-- id: protect-windows-skype-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-skype-profiles
   name: Protect skype Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/skype/Profiles"
+  - '%APPDATA%/skype/Profiles'
+  platform: windows
   tags:
   - never-delete
   - skype
   - profiles
-- id: protect-windows-skype-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-skype-databases
   name: Protect skype Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/skype/Databases"
+  - '%APPDATA%/skype/Databases'
+  platform: windows
   tags:
   - never-delete
   - skype
   - databases
-- id: protect-windows-messages-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-messages-user-data
   name: Protect messages User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/messages/User Data"
+  - '%APPDATA%/messages/User Data'
+  platform: windows
   tags:
   - never-delete
   - messages
   - user-data
-- id: protect-windows-messages-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-messages-profiles
   name: Protect messages Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/messages/Profiles"
+  - '%APPDATA%/messages/Profiles'
+  platform: windows
   tags:
   - never-delete
   - messages
   - profiles
-- id: protect-windows-messages-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-messages-databases
   name: Protect messages Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/messages/Databases"
+  - '%APPDATA%/messages/Databases'
+  platform: windows
   tags:
   - never-delete
   - messages
   - databases
-- id: protect-windows-facetime-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-facetime-user-data
   name: Protect facetime User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/facetime/User Data"
+  - '%APPDATA%/facetime/User Data'
+  platform: windows
   tags:
   - never-delete
   - facetime
   - user-data
-- id: protect-windows-facetime-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-facetime-profiles
   name: Protect facetime Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/facetime/Profiles"
+  - '%APPDATA%/facetime/Profiles'
+  platform: windows
   tags:
   - never-delete
   - facetime
   - profiles
-- id: protect-windows-facetime-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-facetime-databases
   name: Protect facetime Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/facetime/Databases"
+  - '%APPDATA%/facetime/Databases'
+  platform: windows
   tags:
   - never-delete
   - facetime
   - databases
-- id: protect-windows-contacts-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-contacts-user-data
   name: Protect contacts User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/contacts/User Data"
+  - '%APPDATA%/contacts/User Data'
+  platform: windows
   tags:
   - never-delete
   - contacts
   - user-data
-- id: protect-windows-contacts-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-contacts-profiles
   name: Protect contacts Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/contacts/Profiles"
+  - '%APPDATA%/contacts/Profiles'
+  platform: windows
   tags:
   - never-delete
   - contacts
   - profiles
-- id: protect-windows-contacts-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-contacts-databases
   name: Protect contacts Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/contacts/Databases"
+  - '%APPDATA%/contacts/Databases'
+  platform: windows
   tags:
   - never-delete
   - contacts
   - databases
-- id: protect-windows-calendars-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-calendars-user-data
   name: Protect calendars User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/calendars/User Data"
+  - '%APPDATA%/calendars/User Data'
+  platform: windows
   tags:
   - never-delete
   - calendars
   - user-data
-- id: protect-windows-calendars-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-calendars-profiles
   name: Protect calendars Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/calendars/Profiles"
+  - '%APPDATA%/calendars/Profiles'
+  platform: windows
   tags:
   - never-delete
   - calendars
   - profiles
-- id: protect-windows-calendars-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-calendars-databases
   name: Protect calendars Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/calendars/Databases"
+  - '%APPDATA%/calendars/Databases'
+  platform: windows
   tags:
   - never-delete
   - calendars
   - databases
-- id: protect-windows-reminders-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-reminders-user-data
   name: Protect reminders User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/reminders/User Data"
+  - '%APPDATA%/reminders/User Data'
+  platform: windows
   tags:
   - never-delete
   - reminders
   - user-data
-- id: protect-windows-reminders-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-reminders-profiles
   name: Protect reminders Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/reminders/Profiles"
+  - '%APPDATA%/reminders/Profiles'
+  platform: windows
   tags:
   - never-delete
   - reminders
   - profiles
-- id: protect-windows-reminders-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-reminders-databases
   name: Protect reminders Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/reminders/Databases"
+  - '%APPDATA%/reminders/Databases'
+  platform: windows
   tags:
   - never-delete
   - reminders
   - databases
-- id: protect-windows-notes-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-notes-user-data
   name: Protect notes User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/notes/User Data"
+  - '%APPDATA%/notes/User Data'
+  platform: windows
   tags:
   - never-delete
   - notes
   - user-data
-- id: protect-windows-notes-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-notes-profiles
   name: Protect notes Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/notes/Profiles"
+  - '%APPDATA%/notes/Profiles'
+  platform: windows
   tags:
   - never-delete
   - notes
   - profiles
-- id: protect-windows-notes-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-notes-databases
   name: Protect notes Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/notes/Databases"
+  - '%APPDATA%/notes/Databases'
+  platform: windows
   tags:
   - never-delete
   - notes
   - databases
-- id: protect-windows-notion-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-notion-user-data
   name: Protect notion User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/notion/User Data"
+  - '%APPDATA%/notion/User Data'
+  platform: windows
   tags:
   - never-delete
   - notion
   - user-data
-- id: protect-windows-notion-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-notion-profiles
   name: Protect notion Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/notion/Profiles"
+  - '%APPDATA%/notion/Profiles'
+  platform: windows
   tags:
   - never-delete
   - notion
   - profiles
-- id: protect-windows-notion-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-notion-databases
   name: Protect notion Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/notion/Databases"
+  - '%APPDATA%/notion/Databases'
+  platform: windows
   tags:
   - never-delete
   - notion
   - databases
-- id: protect-windows-obsidian-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-obsidian-user-data
   name: Protect obsidian User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/obsidian/User Data"
+  - '%APPDATA%/obsidian/User Data'
+  platform: windows
   tags:
   - never-delete
   - obsidian
   - user-data
-- id: protect-windows-obsidian-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-obsidian-profiles
   name: Protect obsidian Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/obsidian/Profiles"
+  - '%APPDATA%/obsidian/Profiles'
+  platform: windows
   tags:
   - never-delete
   - obsidian
   - profiles
-- id: protect-windows-obsidian-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-obsidian-databases
   name: Protect obsidian Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/obsidian/Databases"
+  - '%APPDATA%/obsidian/Databases'
+  platform: windows
   tags:
   - never-delete
   - obsidian
   - databases
-- id: protect-windows-evernote-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-evernote-user-data
   name: Protect evernote User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/evernote/User Data"
+  - '%APPDATA%/evernote/User Data'
+  platform: windows
   tags:
   - never-delete
   - evernote
   - user-data
-- id: protect-windows-evernote-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-evernote-profiles
   name: Protect evernote Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/evernote/Profiles"
+  - '%APPDATA%/evernote/Profiles'
+  platform: windows
   tags:
   - never-delete
   - evernote
   - profiles
-- id: protect-windows-evernote-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-evernote-databases
   name: Protect evernote Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/evernote/Databases"
+  - '%APPDATA%/evernote/Databases'
+  platform: windows
   tags:
   - never-delete
   - evernote
   - databases
-- id: protect-windows-onenote-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-onenote-user-data
   name: Protect onenote User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/onenote/User Data"
+  - '%APPDATA%/onenote/User Data'
+  platform: windows
   tags:
   - never-delete
   - onenote
   - user-data
-- id: protect-windows-onenote-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-onenote-profiles
   name: Protect onenote Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/onenote/Profiles"
+  - '%APPDATA%/onenote/Profiles'
+  platform: windows
   tags:
   - never-delete
   - onenote
   - profiles
-- id: protect-windows-onenote-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-onenote-databases
   name: Protect onenote Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/onenote/Databases"
+  - '%APPDATA%/onenote/Databases'
+  platform: windows
   tags:
   - never-delete
   - onenote
   - databases
-- id: protect-windows-bear-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-bear-user-data
   name: Protect bear User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/bear/User Data"
+  - '%APPDATA%/bear/User Data'
+  platform: windows
   tags:
   - never-delete
   - bear
   - user-data
-- id: protect-windows-bear-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-bear-profiles
   name: Protect bear Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/bear/Profiles"
+  - '%APPDATA%/bear/Profiles'
+  platform: windows
   tags:
   - never-delete
   - bear
   - profiles
-- id: protect-windows-bear-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-bear-databases
   name: Protect bear Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/bear/Databases"
+  - '%APPDATA%/bear/Databases'
+  platform: windows
   tags:
   - never-delete
   - bear
   - databases
-- id: protect-windows-craft-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-craft-user-data
   name: Protect craft User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/craft/User Data"
+  - '%APPDATA%/craft/User Data'
+  platform: windows
   tags:
   - never-delete
   - craft
   - user-data
-- id: protect-windows-craft-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-craft-profiles
   name: Protect craft Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/craft/Profiles"
+  - '%APPDATA%/craft/Profiles'
+  platform: windows
   tags:
   - never-delete
   - craft
   - profiles
-- id: protect-windows-craft-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-craft-databases
   name: Protect craft Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/craft/Databases"
+  - '%APPDATA%/craft/Databases'
+  platform: windows
   tags:
   - never-delete
   - craft
   - databases
-- id: protect-windows-todoist-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-todoist-user-data
   name: Protect todoist User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/todoist/User Data"
+  - '%APPDATA%/todoist/User Data'
+  platform: windows
   tags:
   - never-delete
   - todoist
   - user-data
-- id: protect-windows-todoist-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-todoist-profiles
   name: Protect todoist Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/todoist/Profiles"
+  - '%APPDATA%/todoist/Profiles'
+  platform: windows
   tags:
   - never-delete
   - todoist
   - profiles
-- id: protect-windows-todoist-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-todoist-databases
   name: Protect todoist Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/todoist/Databases"
+  - '%APPDATA%/todoist/Databases'
+  platform: windows
   tags:
   - never-delete
   - todoist
   - databases
-- id: protect-windows-things-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-things-user-data
   name: Protect things User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/things/User Data"
+  - '%APPDATA%/things/User Data'
+  platform: windows
   tags:
   - never-delete
   - things
   - user-data
-- id: protect-windows-things-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-things-profiles
   name: Protect things Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/things/Profiles"
+  - '%APPDATA%/things/Profiles'
+  platform: windows
   tags:
   - never-delete
   - things
   - profiles
-- id: protect-windows-things-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-things-databases
   name: Protect things Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/things/Databases"
+  - '%APPDATA%/things/Databases'
+  platform: windows
   tags:
   - never-delete
   - things
   - databases
-- id: protect-windows-omnifocus-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-omnifocus-user-data
   name: Protect omnifocus User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/omnifocus/User Data"
+  - '%APPDATA%/omnifocus/User Data'
+  platform: windows
   tags:
   - never-delete
   - omnifocus
   - user-data
-- id: protect-windows-omnifocus-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-omnifocus-profiles
   name: Protect omnifocus Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/omnifocus/Profiles"
+  - '%APPDATA%/omnifocus/Profiles'
+  platform: windows
   tags:
   - never-delete
   - omnifocus
   - profiles
-- id: protect-windows-omnifocus-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-omnifocus-databases
   name: Protect omnifocus Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/omnifocus/Databases"
+  - '%APPDATA%/omnifocus/Databases'
+  platform: windows
   tags:
   - never-delete
   - omnifocus
   - databases
-- id: protect-windows-logseq-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-logseq-user-data
   name: Protect logseq User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/logseq/User Data"
+  - '%APPDATA%/logseq/User Data'
+  platform: windows
   tags:
   - never-delete
   - logseq
   - user-data
-- id: protect-windows-logseq-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-logseq-profiles
   name: Protect logseq Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/logseq/Profiles"
+  - '%APPDATA%/logseq/Profiles'
+  platform: windows
   tags:
   - never-delete
   - logseq
   - profiles
-- id: protect-windows-logseq-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-logseq-databases
   name: Protect logseq Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/logseq/Databases"
+  - '%APPDATA%/logseq/Databases'
+  platform: windows
   tags:
   - never-delete
   - logseq
   - databases
-- id: protect-windows-roam-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-roam-user-data
   name: Protect roam User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/roam/User Data"
+  - '%APPDATA%/roam/User Data'
+  platform: windows
   tags:
   - never-delete
   - roam
   - user-data
-- id: protect-windows-roam-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-roam-profiles
   name: Protect roam Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/roam/Profiles"
+  - '%APPDATA%/roam/Profiles'
+  platform: windows
   tags:
   - never-delete
   - roam
   - profiles
-- id: protect-windows-roam-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-roam-databases
   name: Protect roam Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/roam/Databases"
+  - '%APPDATA%/roam/Databases'
+  platform: windows
   tags:
   - never-delete
   - roam
   - databases
-- id: protect-windows-vscode-user-data
-  name: Protect vscode User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-vscode-user-settings
+  name: Protect vscode User Settings
   paths:
-  - "%APPDATA%/vscode/User Data"
+  - '%APPDATA%/Code/User/settings.json'
+  platform: windows
   tags:
   - never-delete
   - vscode
-  - user-data
-- id: protect-windows-vscode-profiles
-  name: Protect vscode Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - user-settings
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-vscode-snippets
+  name: Protect vscode Snippets
   paths:
-  - "%APPDATA%/vscode/Profiles"
+  - '%APPDATA%/Code/User/snippets'
+  platform: windows
   tags:
   - never-delete
   - vscode
-  - profiles
-- id: protect-windows-vscode-databases
-  name: Protect vscode Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - snippets
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-vscode-globalstorage
+  name: Protect vscode GlobalStorage
   paths:
-  - "%APPDATA%/vscode/Databases"
+  - '%APPDATA%/Code/User/globalStorage'
+  platform: windows
   tags:
   - never-delete
   - vscode
-  - databases
-- id: protect-windows-cursor-user-data
-  name: Protect cursor User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - globalstorage
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-cursor-user-settings
+  name: Protect cursor User Settings
   paths:
-  - "%APPDATA%/cursor/User Data"
+  - '%APPDATA%/Cursor/User/settings.json'
+  platform: windows
   tags:
   - never-delete
   - cursor
-  - user-data
-- id: protect-windows-cursor-profiles
-  name: Protect cursor Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - user-settings
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-cursor-snippets
+  name: Protect cursor Snippets
   paths:
-  - "%APPDATA%/cursor/Profiles"
+  - '%APPDATA%/Cursor/User/snippets'
+  platform: windows
   tags:
   - never-delete
   - cursor
-  - profiles
-- id: protect-windows-cursor-databases
-  name: Protect cursor Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
+  - snippets
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-cursor-globalstorage
+  name: Protect cursor GlobalStorage
   paths:
-  - "%APPDATA%/cursor/Databases"
+  - '%APPDATA%/Cursor/User/globalStorage'
+  platform: windows
   tags:
   - never-delete
   - cursor
-  - databases
-- id: protect-windows-zed-user-data
+  - globalstorage
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-zed-user-data
   name: Protect zed User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/zed/User Data"
+  - '%APPDATA%/zed/User Data'
+  platform: windows
   tags:
   - never-delete
   - zed
   - user-data
-- id: protect-windows-zed-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-zed-profiles
   name: Protect zed Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/zed/Profiles"
+  - '%APPDATA%/zed/Profiles'
+  platform: windows
   tags:
   - never-delete
   - zed
   - profiles
-- id: protect-windows-zed-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-zed-databases
   name: Protect zed Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/zed/Databases"
+  - '%APPDATA%/zed/Databases'
+  platform: windows
   tags:
   - never-delete
   - zed
   - databases
-- id: protect-windows-jetbrains-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-jetbrains-user-data
   name: Protect jetbrains User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/jetbrains/User Data"
+  - '%APPDATA%/jetbrains/User Data'
+  platform: windows
   tags:
   - never-delete
   - jetbrains
   - user-data
-- id: protect-windows-jetbrains-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-jetbrains-profiles
   name: Protect jetbrains Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/jetbrains/Profiles"
+  - '%APPDATA%/jetbrains/Profiles'
+  platform: windows
   tags:
   - never-delete
   - jetbrains
   - profiles
-- id: protect-windows-jetbrains-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-jetbrains-databases
   name: Protect jetbrains Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/jetbrains/Databases"
+  - '%APPDATA%/jetbrains/Databases'
+  platform: windows
   tags:
   - never-delete
   - jetbrains
   - databases
-- id: protect-windows-xcode-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-xcode-user-data
   name: Protect xcode User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/xcode/User Data"
+  - '%APPDATA%/xcode/User Data'
+  platform: windows
   tags:
   - never-delete
   - xcode
   - user-data
-- id: protect-windows-xcode-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-xcode-profiles
   name: Protect xcode Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/xcode/Profiles"
+  - '%APPDATA%/xcode/Profiles'
+  platform: windows
   tags:
   - never-delete
   - xcode
   - profiles
-- id: protect-windows-xcode-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-xcode-databases
   name: Protect xcode Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/xcode/Databases"
+  - '%APPDATA%/xcode/Databases'
+  platform: windows
   tags:
   - never-delete
   - xcode
   - databases
-- id: protect-windows-android-studio-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-android-studio-user-data
   name: Protect android-studio User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/android-studio/User Data"
+  - '%APPDATA%/android-studio/User Data'
+  platform: windows
   tags:
   - never-delete
   - android-studio
   - user-data
-- id: protect-windows-android-studio-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-android-studio-profiles
   name: Protect android-studio Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/android-studio/Profiles"
+  - '%APPDATA%/android-studio/Profiles'
+  platform: windows
   tags:
   - never-delete
   - android-studio
   - profiles
-- id: protect-windows-android-studio-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-android-studio-databases
   name: Protect android-studio Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/android-studio/Databases"
+  - '%APPDATA%/android-studio/Databases'
+  platform: windows
   tags:
   - never-delete
   - android-studio
   - databases
-- id: protect-windows-visual-studio-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-visual-studio-user-data
   name: Protect visual-studio User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/visual-studio/User Data"
+  - '%APPDATA%/visual-studio/User Data'
+  platform: windows
   tags:
   - never-delete
   - visual-studio
   - user-data
-- id: protect-windows-visual-studio-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-visual-studio-profiles
   name: Protect visual-studio Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/visual-studio/Profiles"
+  - '%APPDATA%/visual-studio/Profiles'
+  platform: windows
   tags:
   - never-delete
   - visual-studio
   - profiles
-- id: protect-windows-visual-studio-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-visual-studio-databases
   name: Protect visual-studio Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/visual-studio/Databases"
+  - '%APPDATA%/visual-studio/Databases'
+  platform: windows
   tags:
   - never-delete
   - visual-studio
   - databases
-- id: protect-windows-github-desktop-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-github-desktop-user-data
   name: Protect github-desktop User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/github-desktop/User Data"
+  - '%APPDATA%/github-desktop/User Data'
+  platform: windows
   tags:
   - never-delete
   - github-desktop
   - user-data
-- id: protect-windows-github-desktop-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-github-desktop-profiles
   name: Protect github-desktop Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/github-desktop/Profiles"
+  - '%APPDATA%/github-desktop/Profiles'
+  platform: windows
   tags:
   - never-delete
   - github-desktop
   - profiles
-- id: protect-windows-github-desktop-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-github-desktop-databases
   name: Protect github-desktop Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/github-desktop/Databases"
+  - '%APPDATA%/github-desktop/Databases'
+  platform: windows
   tags:
   - never-delete
   - github-desktop
   - databases
-- id: protect-windows-sourcetree-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-sourcetree-user-data
   name: Protect sourcetree User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/sourcetree/User Data"
+  - '%APPDATA%/sourcetree/User Data'
+  platform: windows
   tags:
   - never-delete
   - sourcetree
   - user-data
-- id: protect-windows-sourcetree-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-sourcetree-profiles
   name: Protect sourcetree Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/sourcetree/Profiles"
+  - '%APPDATA%/sourcetree/Profiles'
+  platform: windows
   tags:
   - never-delete
   - sourcetree
   - profiles
-- id: protect-windows-sourcetree-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-sourcetree-databases
   name: Protect sourcetree Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/sourcetree/Databases"
+  - '%APPDATA%/sourcetree/Databases'
+  platform: windows
   tags:
   - never-delete
   - sourcetree
   - databases
-- id: protect-windows-tower-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-tower-user-data
   name: Protect tower User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/tower/User Data"
+  - '%APPDATA%/tower/User Data'
+  platform: windows
   tags:
   - never-delete
   - tower
   - user-data
-- id: protect-windows-tower-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-tower-profiles
   name: Protect tower Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/tower/Profiles"
+  - '%APPDATA%/tower/Profiles'
+  platform: windows
   tags:
   - never-delete
   - tower
   - profiles
-- id: protect-windows-tower-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-tower-databases
   name: Protect tower Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/tower/Databases"
+  - '%APPDATA%/tower/Databases'
+  platform: windows
   tags:
   - never-delete
   - tower
   - databases
-- id: protect-windows-fork-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-fork-user-data
   name: Protect fork User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/fork/User Data"
+  - '%APPDATA%/fork/User Data'
+  platform: windows
   tags:
   - never-delete
   - fork
   - user-data
-- id: protect-windows-fork-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-fork-profiles
   name: Protect fork Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/fork/Profiles"
+  - '%APPDATA%/fork/Profiles'
+  platform: windows
   tags:
   - never-delete
   - fork
   - profiles
-- id: protect-windows-fork-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-fork-databases
   name: Protect fork Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/fork/Databases"
+  - '%APPDATA%/fork/Databases'
+  platform: windows
   tags:
   - never-delete
   - fork
   - databases
-- id: protect-windows-gitkraken-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-gitkraken-user-data
   name: Protect gitkraken User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/gitkraken/User Data"
+  - '%APPDATA%/gitkraken/User Data'
+  platform: windows
   tags:
   - never-delete
   - gitkraken
   - user-data
-- id: protect-windows-gitkraken-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-gitkraken-profiles
   name: Protect gitkraken Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/gitkraken/Profiles"
+  - '%APPDATA%/gitkraken/Profiles'
+  platform: windows
   tags:
   - never-delete
   - gitkraken
   - profiles
-- id: protect-windows-gitkraken-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-gitkraken-databases
   name: Protect gitkraken Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/gitkraken/Databases"
+  - '%APPDATA%/gitkraken/Databases'
+  platform: windows
   tags:
   - never-delete
   - gitkraken
   - databases
-- id: protect-windows-docker-desktop-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-docker-desktop-user-data
   name: Protect docker-desktop User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/docker-desktop/User Data"
+  - '%APPDATA%/docker-desktop/User Data'
+  platform: windows
   tags:
   - never-delete
   - docker-desktop
   - user-data
-- id: protect-windows-docker-desktop-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-docker-desktop-profiles
   name: Protect docker-desktop Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/docker-desktop/Profiles"
+  - '%APPDATA%/docker-desktop/Profiles'
+  platform: windows
   tags:
   - never-delete
   - docker-desktop
   - profiles
-- id: protect-windows-docker-desktop-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-docker-desktop-databases
   name: Protect docker-desktop Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/docker-desktop/Databases"
+  - '%APPDATA%/docker-desktop/Databases'
+  platform: windows
   tags:
   - never-delete
   - docker-desktop
   - databases
-- id: protect-windows-dropbox-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-dropbox-user-data
   name: Protect dropbox User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/dropbox/User Data"
+  - '%APPDATA%/dropbox/User Data'
+  platform: windows
   tags:
   - never-delete
   - dropbox
   - user-data
-- id: protect-windows-dropbox-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-dropbox-profiles
   name: Protect dropbox Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/dropbox/Profiles"
+  - '%APPDATA%/dropbox/Profiles'
+  platform: windows
   tags:
   - never-delete
   - dropbox
   - profiles
-- id: protect-windows-dropbox-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-dropbox-databases
   name: Protect dropbox Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/dropbox/Databases"
+  - '%APPDATA%/dropbox/Databases'
+  platform: windows
   tags:
   - never-delete
   - dropbox
   - databases
-- id: protect-windows-onedrive-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-onedrive-user-data
   name: Protect onedrive User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/onedrive/User Data"
+  - '%APPDATA%/onedrive/User Data'
+  platform: windows
   tags:
   - never-delete
   - onedrive
   - user-data
-- id: protect-windows-onedrive-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-onedrive-profiles
   name: Protect onedrive Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/onedrive/Profiles"
+  - '%APPDATA%/onedrive/Profiles'
+  platform: windows
   tags:
   - never-delete
   - onedrive
   - profiles
-- id: protect-windows-onedrive-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-onedrive-databases
   name: Protect onedrive Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/onedrive/Databases"
+  - '%APPDATA%/onedrive/Databases'
+  platform: windows
   tags:
   - never-delete
   - onedrive
   - databases
-- id: protect-windows-google-drive-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-google-drive-user-data
   name: Protect google-drive User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/google-drive/User Data"
+  - '%APPDATA%/google-drive/User Data'
+  platform: windows
   tags:
   - never-delete
   - google-drive
   - user-data
-- id: protect-windows-google-drive-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-google-drive-profiles
   name: Protect google-drive Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/google-drive/Profiles"
+  - '%APPDATA%/google-drive/Profiles'
+  platform: windows
   tags:
   - never-delete
   - google-drive
   - profiles
-- id: protect-windows-google-drive-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-google-drive-databases
   name: Protect google-drive Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/google-drive/Databases"
+  - '%APPDATA%/google-drive/Databases'
+  platform: windows
   tags:
   - never-delete
   - google-drive
   - databases
-- id: protect-windows-icloud-drive-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-icloud-drive-user-data
   name: Protect icloud-drive User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/icloud-drive/User Data"
+  - '%APPDATA%/icloud-drive/User Data'
+  platform: windows
   tags:
   - never-delete
   - icloud-drive
   - user-data
-- id: protect-windows-icloud-drive-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-icloud-drive-profiles
   name: Protect icloud-drive Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/icloud-drive/Profiles"
+  - '%APPDATA%/icloud-drive/Profiles'
+  platform: windows
   tags:
   - never-delete
   - icloud-drive
   - profiles
-- id: protect-windows-icloud-drive-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-icloud-drive-databases
   name: Protect icloud-drive Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/icloud-drive/Databases"
+  - '%APPDATA%/icloud-drive/Databases'
+  platform: windows
   tags:
   - never-delete
   - icloud-drive
   - databases
-- id: protect-windows-nextcloud-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-nextcloud-user-data
   name: Protect nextcloud User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/nextcloud/User Data"
+  - '%APPDATA%/nextcloud/User Data'
+  platform: windows
   tags:
   - never-delete
   - nextcloud
   - user-data
-- id: protect-windows-nextcloud-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-nextcloud-profiles
   name: Protect nextcloud Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/nextcloud/Profiles"
+  - '%APPDATA%/nextcloud/Profiles'
+  platform: windows
   tags:
   - never-delete
   - nextcloud
   - profiles
-- id: protect-windows-nextcloud-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-nextcloud-databases
   name: Protect nextcloud Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/nextcloud/Databases"
+  - '%APPDATA%/nextcloud/Databases'
+  platform: windows
   tags:
   - never-delete
   - nextcloud
   - databases
-- id: protect-windows-syncthing-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-syncthing-user-data
   name: Protect syncthing User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/syncthing/User Data"
+  - '%APPDATA%/syncthing/User Data'
+  platform: windows
   tags:
   - never-delete
   - syncthing
   - user-data
-- id: protect-windows-syncthing-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-syncthing-profiles
   name: Protect syncthing Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/syncthing/Profiles"
+  - '%APPDATA%/syncthing/Profiles'
+  platform: windows
   tags:
   - never-delete
   - syncthing
   - profiles
-- id: protect-windows-syncthing-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-syncthing-databases
   name: Protect syncthing Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/syncthing/Databases"
+  - '%APPDATA%/syncthing/Databases'
+  platform: windows
   tags:
   - never-delete
   - syncthing
   - databases
-- id: protect-windows-box-drive-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-box-drive-user-data
   name: Protect box-drive User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/box-drive/User Data"
+  - '%APPDATA%/box-drive/User Data'
+  platform: windows
   tags:
   - never-delete
   - box-drive
   - user-data
-- id: protect-windows-box-drive-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-box-drive-profiles
   name: Protect box-drive Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/box-drive/Profiles"
+  - '%APPDATA%/box-drive/Profiles'
+  platform: windows
   tags:
   - never-delete
   - box-drive
   - profiles
-- id: protect-windows-box-drive-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-box-drive-databases
   name: Protect box-drive Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/box-drive/Databases"
+  - '%APPDATA%/box-drive/Databases'
+  platform: windows
   tags:
   - never-delete
   - box-drive
   - databases
-- id: protect-windows-photos-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-photos-user-data
   name: Protect photos User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/photos/User Data"
+  - '%APPDATA%/photos/User Data'
+  platform: windows
   tags:
   - never-delete
   - photos
   - user-data
-- id: protect-windows-photos-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-photos-profiles
   name: Protect photos Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/photos/Profiles"
+  - '%APPDATA%/photos/Profiles'
+  platform: windows
   tags:
   - never-delete
   - photos
   - profiles
-- id: protect-windows-photos-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-photos-databases
   name: Protect photos Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/photos/Databases"
+  - '%APPDATA%/photos/Databases'
+  platform: windows
   tags:
   - never-delete
   - photos
   - databases
-- id: protect-windows-lightroom-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-lightroom-user-data
   name: Protect lightroom User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/lightroom/User Data"
+  - '%APPDATA%/lightroom/User Data'
+  platform: windows
   tags:
   - never-delete
   - lightroom
   - user-data
-- id: protect-windows-lightroom-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-lightroom-profiles
   name: Protect lightroom Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/lightroom/Profiles"
+  - '%APPDATA%/lightroom/Profiles'
+  platform: windows
   tags:
   - never-delete
   - lightroom
   - profiles
-- id: protect-windows-lightroom-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-lightroom-databases
   name: Protect lightroom Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/lightroom/Databases"
+  - '%APPDATA%/lightroom/Databases'
+  platform: windows
   tags:
   - never-delete
   - lightroom
   - databases
-- id: protect-windows-photoshop-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-photoshop-user-data
   name: Protect photoshop User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/photoshop/User Data"
+  - '%APPDATA%/photoshop/User Data'
+  platform: windows
   tags:
   - never-delete
   - photoshop
   - user-data
-- id: protect-windows-photoshop-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-photoshop-profiles
   name: Protect photoshop Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/photoshop/Profiles"
+  - '%APPDATA%/photoshop/Profiles'
+  platform: windows
   tags:
   - never-delete
   - photoshop
   - profiles
-- id: protect-windows-photoshop-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-photoshop-databases
   name: Protect photoshop Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/photoshop/Databases"
+  - '%APPDATA%/photoshop/Databases'
+  platform: windows
   tags:
   - never-delete
   - photoshop
   - databases
-- id: protect-windows-affinity-photo-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-affinity-photo-user-data
   name: Protect affinity-photo User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/affinity-photo/User Data"
+  - '%APPDATA%/affinity-photo/User Data'
+  platform: windows
   tags:
   - never-delete
   - affinity-photo
   - user-data
-- id: protect-windows-affinity-photo-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-affinity-photo-profiles
   name: Protect affinity-photo Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/affinity-photo/Profiles"
+  - '%APPDATA%/affinity-photo/Profiles'
+  platform: windows
   tags:
   - never-delete
   - affinity-photo
   - profiles
-- id: protect-windows-affinity-photo-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-affinity-photo-databases
   name: Protect affinity-photo Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/affinity-photo/Databases"
+  - '%APPDATA%/affinity-photo/Databases'
+  platform: windows
   tags:
   - never-delete
   - affinity-photo
   - databases
-- id: protect-windows-capture-one-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-capture-one-user-data
   name: Protect capture-one User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/capture-one/User Data"
+  - '%APPDATA%/capture-one/User Data'
+  platform: windows
   tags:
   - never-delete
   - capture-one
   - user-data
-- id: protect-windows-capture-one-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-capture-one-profiles
   name: Protect capture-one Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/capture-one/Profiles"
+  - '%APPDATA%/capture-one/Profiles'
+  platform: windows
   tags:
   - never-delete
   - capture-one
   - profiles
-- id: protect-windows-capture-one-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-capture-one-databases
   name: Protect capture-one Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/capture-one/Databases"
+  - '%APPDATA%/capture-one/Databases'
+  platform: windows
   tags:
   - never-delete
   - capture-one
   - databases
-- id: protect-windows-davinci-resolve-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-davinci-resolve-user-data
   name: Protect davinci-resolve User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/davinci-resolve/User Data"
+  - '%APPDATA%/davinci-resolve/User Data'
+  platform: windows
   tags:
   - never-delete
   - davinci-resolve
   - user-data
-- id: protect-windows-davinci-resolve-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-davinci-resolve-profiles
   name: Protect davinci-resolve Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/davinci-resolve/Profiles"
+  - '%APPDATA%/davinci-resolve/Profiles'
+  platform: windows
   tags:
   - never-delete
   - davinci-resolve
   - profiles
-- id: protect-windows-davinci-resolve-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-davinci-resolve-databases
   name: Protect davinci-resolve Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/davinci-resolve/Databases"
+  - '%APPDATA%/davinci-resolve/Databases'
+  platform: windows
   tags:
   - never-delete
   - davinci-resolve
   - databases
-- id: protect-windows-final-cut-pro-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-final-cut-pro-user-data
   name: Protect final-cut-pro User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/final-cut-pro/User Data"
+  - '%APPDATA%/final-cut-pro/User Data'
+  platform: windows
   tags:
   - never-delete
   - final-cut-pro
   - user-data
-- id: protect-windows-final-cut-pro-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-final-cut-pro-profiles
   name: Protect final-cut-pro Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/final-cut-pro/Profiles"
+  - '%APPDATA%/final-cut-pro/Profiles'
+  platform: windows
   tags:
   - never-delete
   - final-cut-pro
   - profiles
-- id: protect-windows-final-cut-pro-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-final-cut-pro-databases
   name: Protect final-cut-pro Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/final-cut-pro/Databases"
+  - '%APPDATA%/final-cut-pro/Databases'
+  platform: windows
   tags:
   - never-delete
   - final-cut-pro
   - databases
-- id: protect-windows-logic-pro-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-logic-pro-user-data
   name: Protect logic-pro User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/logic-pro/User Data"
+  - '%APPDATA%/logic-pro/User Data'
+  platform: windows
   tags:
   - never-delete
   - logic-pro
   - user-data
-- id: protect-windows-logic-pro-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-logic-pro-profiles
   name: Protect logic-pro Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/logic-pro/Profiles"
+  - '%APPDATA%/logic-pro/Profiles'
+  platform: windows
   tags:
   - never-delete
   - logic-pro
   - profiles
-- id: protect-windows-logic-pro-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-logic-pro-databases
   name: Protect logic-pro Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/logic-pro/Databases"
+  - '%APPDATA%/logic-pro/Databases'
+  platform: windows
   tags:
   - never-delete
   - logic-pro
   - databases
-- id: protect-windows-ableton-live-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-ableton-live-user-data
   name: Protect ableton-live User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/ableton-live/User Data"
+  - '%APPDATA%/ableton-live/User Data'
+  platform: windows
   tags:
   - never-delete
   - ableton-live
   - user-data
-- id: protect-windows-ableton-live-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-ableton-live-profiles
   name: Protect ableton-live Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/ableton-live/Profiles"
+  - '%APPDATA%/ableton-live/Profiles'
+  platform: windows
   tags:
   - never-delete
   - ableton-live
   - profiles
-- id: protect-windows-ableton-live-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-ableton-live-databases
   name: Protect ableton-live Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/ableton-live/Databases"
+  - '%APPDATA%/ableton-live/Databases'
+  platform: windows
   tags:
   - never-delete
   - ableton-live
   - databases
-- id: protect-windows-pro-tools-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-pro-tools-user-data
   name: Protect pro-tools User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/pro-tools/User Data"
+  - '%APPDATA%/pro-tools/User Data'
+  platform: windows
   tags:
   - never-delete
   - pro-tools
   - user-data
-- id: protect-windows-pro-tools-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-pro-tools-profiles
   name: Protect pro-tools Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/pro-tools/Profiles"
+  - '%APPDATA%/pro-tools/Profiles'
+  platform: windows
   tags:
   - never-delete
   - pro-tools
   - profiles
-- id: protect-windows-pro-tools-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-pro-tools-databases
   name: Protect pro-tools Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/pro-tools/Databases"
+  - '%APPDATA%/pro-tools/Databases'
+  platform: windows
   tags:
   - never-delete
   - pro-tools
   - databases
-- id: protect-windows-premiere-pro-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-premiere-pro-user-data
   name: Protect premiere-pro User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/premiere-pro/User Data"
+  - '%APPDATA%/premiere-pro/User Data'
+  platform: windows
   tags:
   - never-delete
   - premiere-pro
   - user-data
-- id: protect-windows-premiere-pro-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-premiere-pro-profiles
   name: Protect premiere-pro Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/premiere-pro/Profiles"
+  - '%APPDATA%/premiere-pro/Profiles'
+  platform: windows
   tags:
   - never-delete
   - premiere-pro
   - profiles
-- id: protect-windows-premiere-pro-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-premiere-pro-databases
   name: Protect premiere-pro Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/premiere-pro/Databases"
+  - '%APPDATA%/premiere-pro/Databases'
+  platform: windows
   tags:
   - never-delete
   - premiere-pro
   - databases
-- id: protect-windows-blender-user-data
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-blender-user-data
   name: Protect blender User Data
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/blender/User Data"
+  - '%APPDATA%/blender/User Data'
+  platform: windows
   tags:
   - never-delete
   - blender
   - user-data
-- id: protect-windows-blender-profiles
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-blender-profiles
   name: Protect blender Profiles
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/blender/Profiles"
+  - '%APPDATA%/blender/Profiles'
+  platform: windows
   tags:
   - never-delete
   - blender
   - profiles
-- id: protect-windows-blender-databases
+- description: Hard safety boundary for credentials, profiles, settings, or user-created data.
+  id: protect-windows-blender-databases
   name: Protect blender Databases
-  description: Hard safety boundary for credentials, profiles, settings, or user-created
-    data.
-  platform: windows
   paths:
-  - "%APPDATA%/blender/Databases"
+  - '%APPDATA%/blender/Databases'
+  platform: windows
   tags:
   - never-delete
   - blender

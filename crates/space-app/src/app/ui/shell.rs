@@ -441,8 +441,19 @@ impl SpaceApp {
         if self.status.is_empty() || ui.available_width() < 120.0 {
             return;
         }
+        let hover = if self.last_delete_errors.is_empty() {
+            self.status.clone()
+        } else {
+            let mut full = self.status.clone();
+            full.push('\n');
+            for err in self.last_delete_errors.iter().take(12) {
+                full.push_str("\n• ");
+                full.push_str(err);
+            }
+            full
+        };
         ui.add(egui::Label::new(caption(&self.status)).truncate())
-            .on_hover_text(&self.status);
+            .on_hover_text(hover);
     }
 
     fn more_menu(&mut self, ui: &mut egui::Ui) {
@@ -487,7 +498,7 @@ impl SpaceApp {
                 .add_enabled(self.tree.is_some(), egui::Button::new(t("Copy path  ⌘⇧C")))
                 .clicked()
             {
-                self.copy_focus_path();
+                self.copy_focus_path(ui.ctx());
                 ui.close_menu();
             }
             if ui.button(t("Go to folder…  ⌘L")).clicked() {

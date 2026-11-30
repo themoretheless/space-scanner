@@ -29,6 +29,7 @@ pub struct DeleteCandidate {
 pub struct DeleteStats {
     pub files_deleted: usize,
     pub folders_deleted: usize,
+    pub already_gone: bool,
 }
 
 impl DeleteMethod {
@@ -188,6 +189,7 @@ pub fn trash_paths_batch(paths: &[PathBuf]) -> Vec<Result<(), String>> {
 pub fn trash_paths_batch(paths: &[PathBuf]) -> Vec<Result<(), String>> {
     use std::collections::HashMap;
     use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
     use std::process::Command;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -196,26 +198,44 @@ pub fn trash_paths_batch(paths: &[PathBuf]) -> Vec<Result<(), String>> {
     }
     let mut outcomes = vec![Ok(()); paths.len()];
     let mut valid_indices = Vec::with_capacity(paths.len());
+    let cwd = std::env::current_dir().ok();
+    let mut resolved_paths: Vec<PathBuf> = Vec::with_capacity(paths.len());
+    for path in paths {
+        if path.is_absolute() {
+            resolved_paths.push(path.clone());
+        } else if let Some(base) = &cwd {
+            resolved_paths.push(base.join(path));
+        } else {
+            resolved_paths.push(path.clone());
+        }
+    }
+    static TRASH_SEQ: AtomicU64 = AtomicU64::new(0);
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
+    let seq = TRASH_SEQ.fetch_add(1, Ordering::Relaxed);
     let manifest = std::env::temp_dir().join(format!(
-        "space-scanner-trash-{}-{unique}.paths",
+        "space-scanner-trash-{}-{unique}-{seq}.paths",
         std::process::id()
     ));
     let write_result = (|| -> std::io::Result<()> {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
+            .mode(0o600)
             .open(&manifest)?;
-        for (index, path) in paths.iter().enumerate() {
-            let Some(path) = path.to_str() else {
+        for (index, path) in resolved_paths.iter().enumerate() {
+            if !path.is_absolute() {
+                outcomes[index] = Err("relative path requires valid working directory".into());
+                continue;
+            }
+            let Some(path_str) = path.to_str() else {
                 outcomes[index] = Err("path is not valid UTF-8".into());
                 continue;
             };
             valid_indices.push(index);
-            file.write_all(path.as_bytes())?;
+            file.write_all(path_str.as_bytes())?;
             file.write_all(&[0])?;
         }
         file.flush()
@@ -251,7 +271,7 @@ pub fn trash_paths_batch(paths: &[PathBuf]) -> Vec<Result<(), String>> {
             let stderr_note = String::from_utf8_lossy(&output.stderr).trim().to_string();
             for (manifest_pos, &orig_index) in valid_indices.iter().enumerate() {
                 if outcomes[orig_index].is_ok()
-                    && std::fs::symlink_metadata(&paths[orig_index]).is_ok()
+                    && std::fs::symlink_metadata(&resolved_paths[orig_index]).is_ok()
                 {
                     let msg = if let Some(reason) = item_errors.get(&manifest_pos) {
                         format!("Finder Trash operation failed: {reason}")
@@ -271,7 +291,7 @@ pub fn trash_paths_batch(paths: &[PathBuf]) -> Vec<Result<(), String>> {
         ),
         Err(error) => format!("start Finder Trash operation: {error}"),
     };
-    for (index, path) in paths.iter().enumerate() {
+    for (index, path) in resolved_paths.iter().enumerate() {
         if outcomes[index].is_ok() && std::fs::symlink_metadata(path).is_ok() {
             outcomes[index] = Err(error.clone());
         }
@@ -353,14 +373,16 @@ pub fn clean_with_progress(
         );
         for (item, outcome) in candidates.into_iter().zip(outcomes) {
             match outcome {
-                Ok(_stats) => {
-                    processed = processed.saturating_add(item.bytes);
-                    freed = freed.saturating_add(item.bytes);
-                    deleted.push(CleanedItem {
-                        path: item.path.clone(),
-                        bytes: item.bytes,
-                        method: DeleteMethod::Permanent.as_str().to_string(),
-                    });
+                Ok(stats) => {
+                    if !stats.already_gone {
+                        processed = processed.saturating_add(item.bytes);
+                        freed = freed.saturating_add(item.bytes);
+                        deleted.push(CleanedItem {
+                            path: item.path.clone(),
+                            bytes: item.bytes,
+                            method: DeleteMethod::Permanent.as_str().to_string(),
+                        });
+                    }
                 }
                 Err(e) => {
                     errors.push(format!("{}: {e}", item.path.display()));
@@ -543,9 +565,11 @@ pub fn delete_candidates_permanently_with_progress(
                 Ok(stats) => {
                     progress.files_done += stats.files_deleted;
                     progress.folders_deleted_add(stats.folders_deleted);
-                    progress.bytes_processed =
-                        progress.bytes_processed.saturating_add(candidate.bytes);
-                    progress.bytes_freed = progress.bytes_freed.saturating_add(candidate.bytes);
+                    if !stats.already_gone {
+                        progress.bytes_processed =
+                            progress.bytes_processed.saturating_add(candidate.bytes);
+                        progress.bytes_freed = progress.bytes_freed.saturating_add(candidate.bytes);
+                    }
                 }
                 Err(_) => {
                     progress.error_count += 1;
@@ -633,10 +657,14 @@ pub fn delete_candidates_permanently_with_progress(
                     }
                     let res = permanent_delete_with_counters(&candidate.path, &live);
                     match &res {
-                        Ok(_) => {
-                            bytes_freed_ref.fetch_add(candidate.bytes, Ordering::Relaxed);
+                        Ok(stats) => {
+                            if !stats.already_gone {
+                                bytes_freed_ref.fetch_add(candidate.bytes, Ordering::Relaxed);
+                            }
                             if let Ok(mut st) = byte_state_ref.lock() {
-                                st.0 = st.0.saturating_add(candidate.bytes);
+                                if !stats.already_gone {
+                                    st.0 = st.0.saturating_add(candidate.bytes);
+                                }
                                 st.1 = 0;
                                 st.2 = 0;
                             }
@@ -737,14 +765,20 @@ fn permanent_delete_with_counters(
 ) -> std::result::Result<DeleteStats, String> {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(DeleteStats::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(DeleteStats {
+                already_gone: true,
+                ..Default::default()
+            });
+        }
         Err(e) => return Err(format!("stat {}: {e}", path.display())),
     };
     let ft = meta.file_type();
     if ft.is_dir() {
         #[cfg(unix)]
         {
-            unix_delete_dir_fast(path, ctx)
+            use std::os::unix::fs::MetadataExt;
+            unix_delete_dir_fast(path, (meta.dev(), meta.ino()), ctx)
         }
         #[cfg(not(unix))]
         {
@@ -758,8 +792,16 @@ fn permanent_delete_with_counters(
         Ok(DeleteStats {
             files_deleted: 1,
             folders_deleted: 0,
+            already_gone: false,
         })
     }
+}
+
+#[cfg(unix)]
+#[inline]
+#[allow(clippy::unnecessary_cast)]
+fn stat_dev_ino(st: &libc::stat) -> (u64, u64) {
+    (st.st_dev as u64, st.st_ino as u64)
 }
 
 #[cfg(unix)]
@@ -781,8 +823,11 @@ fn delete_pool() -> &'static rayon::ThreadPool {
 #[cfg(unix)]
 fn unix_delete_dir_fast(
     root: &Path,
+    expected_id: (u64, u64),
     ctx: &LiveDeleteCounters<'_>,
 ) -> std::result::Result<DeleteStats, String> {
+    use std::os::unix::fs::MetadataExt;
+
     static DEL_SEQ: AtomicU64 = AtomicU64::new(0);
     let (target, renamed) = match (root.parent(), root.file_name()) {
         (Some(parent), Some(name)) => {
@@ -792,8 +837,25 @@ fn unix_delete_dir_fast(
                 std::process::id(),
                 name.to_string_lossy()
             ));
-            if !staged.exists() && std::fs::rename(root, &staged).is_ok() {
-                (staged, true)
+            let cur_ok = std::fs::symlink_metadata(root)
+                .is_ok_and(|m| m.file_type().is_dir() && (m.dev(), m.ino()) == expected_id);
+            if cur_ok
+                && std::fs::symlink_metadata(&staged).is_err()
+                && std::fs::rename(root, &staged).is_ok()
+            {
+                if let Ok(m) = std::fs::symlink_metadata(&staged) {
+                    if m.file_type().is_dir() && (m.dev(), m.ino()) == expected_id {
+                        (staged, true)
+                    } else {
+                        let _ = std::fs::rename(&staged, root);
+                        return Err(format!(
+                            "refused: directory identity changed during delete: {}",
+                            root.display()
+                        ));
+                    }
+                } else {
+                    (staged, true)
+                }
             } else {
                 (root.to_path_buf(), false)
             }
@@ -808,6 +870,7 @@ fn unix_delete_dir_fast(
     delete_pool().install(|| {
         delete_dir_unix(
             &target,
+            expected_id,
             None,
             &files_deleted,
             &folders_deleted,
@@ -817,7 +880,10 @@ fn unix_delete_dir_fast(
     });
 
     if let Some(err) = first_error.into_inner().unwrap_or_else(|p| p.into_inner()) {
-        if renamed && target.exists() && !root.exists() {
+        if renamed
+            && std::fs::symlink_metadata(&target).is_ok_and(|m| (m.dev(), m.ino()) == expected_id)
+            && std::fs::symlink_metadata(root).is_err()
+        {
             let _ = std::fs::rename(&target, root);
         }
         return Err(err);
@@ -825,12 +891,14 @@ fn unix_delete_dir_fast(
     Ok(DeleteStats {
         files_deleted: files_deleted.load(Ordering::Relaxed),
         folders_deleted: folders_deleted.load(Ordering::Relaxed),
+        already_gone: false,
     })
 }
 
 #[cfg(unix)]
 fn delete_dir_unix(
     dir: &Path,
+    expected_id: (u64, u64),
     parent_inside: Option<&Path>,
     files_deleted: &AtomicUsize,
     folders_deleted: &AtomicUsize,
@@ -870,7 +938,7 @@ fn delete_dir_unix(
             return;
         }
         if err.kind() == std::io::ErrorKind::PermissionDenied {
-            ensure_writable_dir(dir);
+            ensure_writable_dir_checked(dir, expected_id);
             fd = unsafe {
                 libc::open(
                     c_dir.as_ptr(),
@@ -887,6 +955,27 @@ fn delete_dir_unix(
         }
     }
 
+    let mut opened_st = std::mem::MaybeUninit::<libc::stat>::uninit();
+    if unsafe { libc::fstat(fd, opened_st.as_mut_ptr()) } < 0 {
+        let err = std::io::Error::last_os_error();
+        unsafe { libc::close(fd) };
+        record_first_error(first_error, format!("fstat {}: {err}", dir.display()));
+        return;
+    }
+    let opened_st = unsafe { opened_st.assume_init() };
+    let actual_id = stat_dev_ino(&opened_st);
+    if actual_id != expected_id {
+        unsafe { libc::close(fd) };
+        record_first_error(
+            first_error,
+            format!(
+                "refused: directory identity changed during delete: {}",
+                dir.display()
+            ),
+        );
+        return;
+    }
+
     let dirp = unsafe { libc::fdopendir(fd) };
     if dirp.is_null() {
         let err = std::io::Error::last_os_error();
@@ -897,7 +986,7 @@ fn delete_dir_unix(
     let dir_guard = DirGuard(dirp);
     let dir_fd = unsafe { libc::dirfd(dir_guard.0) };
 
-    let mut subdirs: Vec<PathBuf> = Vec::new();
+    let mut subdirs: Vec<(PathBuf, (u64, u64))> = Vec::new();
     let mut local_files = 0usize;
     let mut made_dir_writable = false;
 
@@ -913,9 +1002,34 @@ fn delete_dir_unix(
             continue;
         }
 
-        let (is_subdir, is_symlink) = match d_type {
-            libc::DT_DIR => (true, false),
-            libc::DT_LNK => (false, true),
+        let (is_subdir, is_symlink, stat_id) = match d_type {
+            libc::DT_DIR => {
+                let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+                let rc = unsafe {
+                    libc::fstatat(dir_fd, name_ptr, st.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW)
+                };
+                if rc < 0 {
+                    let err = std::io::Error::last_os_error();
+                    if err.kind() != std::io::ErrorKind::NotFound {
+                        record_first_error(
+                            first_error,
+                            format!(
+                                "stat {}: {err}",
+                                dir.join(OsStr::from_bytes(name_bytes)).display()
+                            ),
+                        );
+                    }
+                    continue;
+                }
+                let st = unsafe { st.assume_init() };
+                let mode = st.st_mode & libc::S_IFMT;
+                (
+                    mode == libc::S_IFDIR,
+                    mode == libc::S_IFLNK,
+                    Some(stat_dev_ino(&st)),
+                )
+            }
+            libc::DT_LNK => (false, true, None),
             libc::DT_UNKNOWN => {
                 let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
                 let rc = unsafe {
@@ -934,14 +1048,21 @@ fn delete_dir_unix(
                     }
                     continue;
                 }
-                let mode = unsafe { st.assume_init().st_mode } & libc::S_IFMT;
-                (mode == libc::S_IFDIR, mode == libc::S_IFLNK)
+                let st = unsafe { st.assume_init() };
+                let mode = st.st_mode & libc::S_IFMT;
+                (
+                    mode == libc::S_IFDIR,
+                    mode == libc::S_IFLNK,
+                    Some(stat_dev_ino(&st)),
+                )
             }
-            _ => (false, false),
+            _ => (false, false, None),
         };
 
         if is_subdir {
-            subdirs.push(dir.join(OsStr::from_bytes(name_bytes)));
+            if let Some(sub_id) = stat_id {
+                subdirs.push((dir.join(OsStr::from_bytes(name_bytes)), sub_id));
+            }
             continue;
         }
 
@@ -959,12 +1080,18 @@ fn delete_dir_unix(
                     made_dir_writable = true;
                 }
                 if !is_symlink {
-                    #[cfg(target_os = "macos")]
-                    let flags = libc::AT_SYMLINK_NOFOLLOW;
-                    #[cfg(not(target_os = "macos"))]
-                    let flags = 0;
-                    unsafe {
-                        libc::fchmodat(dir_fd, name_ptr, 0o600, flags);
+                    let cfd = unsafe {
+                        libc::openat(
+                            dir_fd,
+                            name_ptr,
+                            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                        )
+                    };
+                    if cfd >= 0 {
+                        unsafe {
+                            libc::fchmod(cfd, 0o600);
+                            libc::close(cfd);
+                        }
                     }
                 }
                 rc = unsafe { libc::unlinkat(dir_fd, name_ptr, 0) };
@@ -1014,8 +1141,10 @@ fn delete_dir_unix(
     drop(dir_guard);
 
     if subdirs.len() == 1 {
+        let (sub_path, sub_id) = &subdirs[0];
         delete_dir_unix(
-            &subdirs[0],
+            sub_path,
+            *sub_id,
             Some(dir),
             files_deleted,
             folders_deleted,
@@ -1023,9 +1152,10 @@ fn delete_dir_unix(
             ctx,
         );
     } else if subdirs.len() >= 2 {
-        subdirs.par_iter().for_each(|sub| {
+        subdirs.par_iter().for_each(|(sub_path, sub_id)| {
             delete_dir_unix(
-                sub,
+                sub_path,
+                *sub_id,
                 Some(dir),
                 files_deleted,
                 folders_deleted,
@@ -1035,7 +1165,7 @@ fn delete_dir_unix(
         });
     }
 
-    match remove_empty_dir(dir, parent_inside) {
+    match remove_empty_dir_unix(dir, expected_id, parent_inside) {
         Ok(()) => {
             folders_deleted.fetch_add(1, Ordering::Relaxed);
             if let Some(counter) = ctx.folders_done {
@@ -1106,6 +1236,7 @@ fn permanent_delete_dir_parallel(
     Ok(DeleteStats {
         files_deleted: files_deleted.load(Ordering::Relaxed),
         folders_deleted: folders_deleted.load(Ordering::Relaxed),
+        already_gone: false,
     })
 }
 
@@ -1212,19 +1343,130 @@ fn record_first_error(slot: &Mutex<Option<String>>, msg: String) {
     }
 }
 
-fn remove_empty_dir(dir: &Path, parent_inside_target: Option<&Path>) -> std::io::Result<()> {
-    let remove_non_empty = |err: std::io::Error| -> std::io::Result<()> {
-        if err.kind() == std::io::ErrorKind::DirectoryNotEmpty
-            && std::fs::symlink_metadata(dir).is_ok_and(|m| !m.file_type().is_symlink())
-        {
-            return match std::fs::remove_dir_all(dir) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(e),
+#[cfg(unix)]
+fn remove_empty_dir_unix(
+    dir: &Path,
+    expected_id: (u64, u64),
+    parent_inside_target: Option<&Path>,
+) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let Some(parent) = dir.parent() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "refused to remove root directory",
+        ));
+    };
+    let Some(name) = dir.file_name() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "missing directory basename",
+        ));
+    };
+    let parent_path = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    let c_parent = CString::new(parent_path.as_os_str().as_bytes()).map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid parent path")
+    })?;
+    let c_name = CString::new(name.as_bytes())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid entry name"))?;
+
+    let mut pfd = unsafe {
+        libc::open(
+            c_parent.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if pfd < 0 {
+        let err = std::io::Error::last_os_error();
+        if err.kind() == std::io::ErrorKind::NotFound {
+            return Ok(());
+        }
+        if err.kind() == std::io::ErrorKind::PermissionDenied {
+            if let Some(p_inside) = parent_inside_target {
+                ensure_writable_dir(p_inside);
+            }
+            pfd = unsafe {
+                libc::open(
+                    c_parent.as_ptr(),
+                    libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC,
+                )
             };
         }
-        Err(err)
+        if pfd < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::NotFound {
+                return Ok(());
+            }
+            return Err(err);
+        }
+    }
+
+    struct FdGuard(libc::c_int);
+    impl Drop for FdGuard {
+        fn drop(&mut self) {
+            unsafe {
+                libc::close(self.0);
+            }
+        }
+    }
+    let pfd_guard = FdGuard(pfd);
+
+    let verify_and_unlink = |pfd: libc::c_int| -> std::io::Result<()> {
+        let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+        if unsafe {
+            libc::fstatat(
+                pfd,
+                c_name.as_ptr(),
+                st.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } < 0
+        {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::NotFound {
+                return Ok(());
+            }
+            return Err(err);
+        }
+        let st = unsafe { st.assume_init() };
+        if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR || stat_dev_ino(&st) != expected_id {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "directory identity changed before rmdir",
+            ));
+        }
+        if unsafe { libc::unlinkat(pfd, c_name.as_ptr(), libc::AT_REMOVEDIR) } < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::NotFound {
+                return Ok(());
+            }
+            return Err(err);
+        }
+        Ok(())
     };
+
+    match verify_and_unlink(pfd_guard.0) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            ensure_writable_dir_checked(dir, expected_id);
+            if parent_inside_target.is_some() {
+                unsafe {
+                    libc::fchmod(pfd_guard.0, 0o700);
+                }
+            }
+            verify_and_unlink(pfd_guard.0)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(not(unix))]
+fn remove_empty_dir(dir: &Path, parent_inside_target: Option<&Path>) -> std::io::Result<()> {
     match std::fs::remove_dir(dir) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1236,10 +1478,10 @@ fn remove_empty_dir(dir: &Path, parent_inside_target: Option<&Path>) -> std::io:
             match std::fs::remove_dir(dir) {
                 Ok(()) => Ok(()),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => remove_non_empty(e),
+                Err(e) => Err(e),
             }
         }
-        Err(e) => remove_non_empty(e),
+        Err(e) => Err(e),
     }
 }
 
@@ -1282,35 +1524,67 @@ fn unlink_non_dir(
 }
 
 fn ensure_writable_dir(path: &Path) {
-    ensure_writable_mode(path, 0o700);
+    ensure_writable_mode(path, 0o700, None);
+}
+
+#[cfg(unix)]
+fn ensure_writable_dir_checked(path: &Path, expected_id: (u64, u64)) {
+    ensure_writable_mode(path, 0o700, Some(expected_id));
 }
 
 fn ensure_writable_entry(path: &Path) {
-    ensure_writable_mode(path, 0o200);
+    ensure_writable_mode(path, 0o200, None);
 }
 
-fn ensure_writable_mode(path: &Path, unix_mask: u32) {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return;
-    };
-    if meta.file_type().is_symlink() {
-        return;
-    }
-    let mut perms = meta.permissions();
+fn ensure_writable_mode(path: &Path, unix_mask: u32, expected_id: Option<(u64, u64)>) {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = perms.mode();
-        let needed = mode | unix_mask;
-        if needed != mode {
-            perms.set_mode(needed);
-            let _ = std::fs::set_permissions(path, perms);
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
+            return;
+        };
+        let fd = unsafe {
+            libc::open(
+                c_path.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return;
+        }
+        let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+        if unsafe { libc::fstat(fd, st.as_mut_ptr()) } == 0 {
+            let st = unsafe { st.assume_init() };
+            let id_ok = expected_id
+                .map(|exp| stat_dev_ino(&st) == exp)
+                .unwrap_or(true);
+            if id_ok && (st.st_mode & libc::S_IFMT) != libc::S_IFLNK {
+                let mode = st.st_mode as u32;
+                let needed = mode | unix_mask;
+                if needed != mode {
+                    unsafe {
+                        libc::fchmod(fd, needed as libc::mode_t);
+                    }
+                }
+            }
+        }
+        unsafe {
+            libc::close(fd);
         }
     }
     #[cfg(not(unix))]
     #[allow(clippy::permissions_set_readonly_false)]
     {
-        let _ = unix_mask;
+        let _ = (unix_mask, expected_id);
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return;
+        };
+        if meta.file_type().is_symlink() {
+            return;
+        }
+        let mut perms = meta.permissions();
         if perms.readonly() {
             perms.set_readonly(false);
             let _ = std::fs::set_permissions(path, perms);
@@ -1675,5 +1949,77 @@ mod tests {
         assert!(top_link.symlink_metadata().is_err());
         assert!(external.exists());
         assert!(external_file.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_empty_dir_unix_preserves_late_arriving_files_and_rejects_identity_swap() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("non-empty");
+        fs::create_dir_all(&sub).unwrap();
+        let meta = fs::symlink_metadata(&sub).unwrap();
+        let expected_id = (meta.dev(), meta.ino());
+        let late_file = sub.join("created_concurrently.txt");
+        fs::write(&late_file, b"precious").unwrap();
+
+        let err = remove_empty_dir_unix(&sub, expected_id, None).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::DirectoryNotEmpty);
+        assert!(late_file.exists(), "newly created file must not be deleted");
+
+        let other = dir.path().join("other-empty");
+        fs::create_dir_all(&other).unwrap();
+        let wrong_err = remove_empty_dir_unix(&other, expected_id, None).unwrap_err();
+        assert_eq!(wrong_err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(
+            other.exists(),
+            "directory with mismatched inode must survive"
+        );
+
+        let wrong_open_error: Mutex<Option<String>> = Mutex::new(None);
+        let files_del = AtomicUsize::new(0);
+        let folders_del = AtomicUsize::new(0);
+        fs::write(other.join("survive.txt"), b"stay").unwrap();
+        delete_dir_unix(
+            &other,
+            expected_id,
+            None,
+            &files_del,
+            &folders_del,
+            &wrong_open_error,
+            &LiveDeleteCounters {
+                files_done: None,
+                folders_done: None,
+                current_path: None,
+            },
+        );
+        let msg = wrong_open_error.into_inner().unwrap().unwrap();
+        assert!(msg.contains("identity changed"), "unexpected: {msg}");
+        assert!(other.join("survive.txt").exists());
+    }
+
+    #[test]
+    fn already_gone_candidate_does_not_inflate_freed_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("vanished.bin");
+        let stats = permanent_delete_fast(&missing).unwrap();
+        assert!(stats.already_gone);
+        assert_eq!(stats.files_deleted, 0);
+
+        let outcomes = delete_candidates_permanently_with_progress(
+            &[DeleteCandidate {
+                path: missing,
+                bytes: 10_000,
+                is_dir: false,
+            }],
+            CleanProgress {
+                items_total: 1,
+                bytes_total: 10_000,
+                ..Default::default()
+            },
+            |_| {},
+        );
+        assert!(outcomes[0].as_ref().unwrap().already_gone);
     }
 }

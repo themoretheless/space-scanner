@@ -1,5 +1,8 @@
 //! Fast filesystem tree indexing with on-disk cache.
 
+#[cfg(feature = "bench")]
+use airbug_bench as _;
+
 mod cache;
 pub mod export;
 mod format;
@@ -13,5 +16,6 @@ pub use scan::{
     scan_path_with_options, ScanEvent, ScanHandle, ScanOptions, ScanProgress,
 };
 pub use tree::{
-    largest_entries, DuplicateGroup, ExtGroup, FindQuery, Node, NodeId, SizeMode, SpaceTree,
+    largest_entries, oldest_entries, DuplicateGroup, ExtGroup, FindQuery, Node, NodeId, SizeMode,
+    SpaceTree,
 };

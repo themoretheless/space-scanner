@@ -7,10 +7,10 @@ rules:
   description: Removes reinstallable node_modules dependencies only when a package.json marker exists in the project ancestry; source files and lockfiles are preserved.
   category: dev
   platform: macos
-  risk: low
+  risk: medium
   kind: packages
   default_enabled: true
-  min_age_days: 0
+  min_age_days: 14
   paths:
   - "$HOME/Projects"
   - "$HOME/Source"
@@ -45,10 +45,10 @@ rules:
   description: Removes reinstallable node_modules dependencies only when a package.json marker exists in the project ancestry; source files and lockfiles are preserved.
   category: dev
   platform: linux
-  risk: low
+  risk: medium
   kind: packages
   default_enabled: true
-  min_age_days: 0
+  min_age_days: 14
   paths:
   - "$HOME/Projects"
   - "$HOME/Source"
@@ -83,10 +83,10 @@ rules:
   description: Removes reinstallable node_modules dependencies only when a package.json marker exists in the project ancestry; source files and lockfiles are preserved.
   category: dev
   platform: windows
-  risk: low
+  risk: medium
   kind: packages
   default_enabled: true
-  min_age_days: 0
+  min_age_days: 14
   paths:
   - "%USERPROFILE%/source/repos"
   - "%USERPROFILE%/Source"

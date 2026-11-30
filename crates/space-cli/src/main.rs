@@ -388,7 +388,26 @@ enum CatAction {
     Reset,
 }
 
+fn exit_err(msg: impl std::fmt::Display) -> ! {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stderr(), "error: {msg}");
+    std::process::exit(1);
+}
+
+#[cfg(unix)]
+fn install_default_sigpipe() {
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+}
+
+#[cfg(not(unix))]
+fn install_default_sigpipe() {}
+
 fn main() {
+    use std::io::Write as _;
+
+    install_default_sigpipe();
     let cli = Cli::parse();
     let ctx = CliContext::from_cli(&cli);
     match cli.cmd {
@@ -411,7 +430,9 @@ fn main() {
         Cmd::Scan { path } => {
             let tree = scan_blocking(&path, &ctx.scan);
             let cache = ctx.open_cache();
-            cache.save(&tree).expect("save");
+            if let Err(e) = cache.save(&tree) {
+                exit_err(format!("save cache: {e}"));
+            }
             println!(
                 "Indexed {} · {} items · cache saved",
                 format_bytes(tree.total_size()),
@@ -661,7 +682,9 @@ fn main() {
                     export::nodes_tsv(&tree, &nodes, mode)
                 }
                 "json" => export::json_shallow(&tree, tree.root, mode, limit),
-                "json-full" => export::json_full(&tree).expect("serialize full tree"),
+                "json-full" => export::json_full(&tree).unwrap_or_else(|e| {
+                    exit_err(format!("serialize full tree: {e}"));
+                }),
                 "svg" => export::sunburst_svg(&tree, tree.root, mode, 3, 900),
                 other => {
                     eprintln!(
@@ -671,10 +694,20 @@ fn main() {
                 }
             };
             if let Some(dest) = out {
-                std::fs::write(&dest, body).expect("write export file");
+                if let Err(e) = std::fs::write(&dest, body) {
+                    exit_err(format!("write {}: {e}", dest.display()));
+                }
                 println!("Wrote {}", dest.display());
             } else {
-                print!("{body}");
+                let mut stdout = std::io::stdout().lock();
+                if let Err(e) = stdout
+                    .write_all(body.as_bytes())
+                    .and_then(|()| stdout.flush())
+                {
+                    if e.kind() != std::io::ErrorKind::BrokenPipe {
+                        exit_err(format!("write stdout: {e}"));
+                    }
+                }
             }
         }
         Cmd::Cache { cmd } => {
@@ -682,7 +715,9 @@ fn main() {
             match cmd {
                 CacheCmd::Dir => println!("{}", cache.dir().display()),
                 CacheCmd::Ls => {
-                    let items = cache.list_recent().expect("list cache");
+                    let items = cache.list_recent().unwrap_or_else(|e| {
+                        exit_err(format!("list cache: {e}"));
+                    });
                     if items.is_empty() {
                         println!("Cache is empty");
                     } else {
@@ -698,10 +733,14 @@ fn main() {
                 }
                 CacheCmd::Clear { path, all } => {
                     if all {
-                        let count = cache.wipe_all().expect("wipe cache");
+                        let count = cache.wipe_all().unwrap_or_else(|e| {
+                            exit_err(format!("wipe cache: {e}"));
+                        });
                         println!("Removed {count} cached entries");
                     } else if let Some(p) = path {
-                        cache.invalidate(&p).expect("invalidate cache");
+                        if let Err(e) = cache.invalidate(&p) {
+                            exit_err(format!("invalidate cache: {e}"));
+                        }
                         println!("Cleared cache for {}", p.display());
                     } else {
                         eprintln!("Specify a path or pass --all");
@@ -805,50 +844,83 @@ fn main() {
             }
             Some(RulesCmd::Enable { ids }) => {
                 let mut mgr = ctx.load_rules();
+                let mut changed = 0usize;
+                let mut failed = false;
                 for id in &ids {
-                    mgr.set_rule_enabled(id, true).unwrap_or_else(|e| {
-                        eprintln!("{e}");
-                    });
+                    match mgr.set_rule_enabled(id, true) {
+                        Ok(()) => changed += 1,
+                        Err(e) => {
+                            eprintln!("error: {e}");
+                            failed = true;
+                        }
+                    }
                 }
-                mgr.save_prefs()
-                    .unwrap_or_else(|e| eprintln!("warn: save prefs: {e}"));
-                println!("enabled {} rule(s)", ids.len());
+                if changed > 0 {
+                    if let Err(e) = mgr.save_prefs() {
+                        exit_err(format!("save prefs: {e}"));
+                    }
+                }
+                println!("enabled {changed} rule(s)");
+                if failed {
+                    std::process::exit(1);
+                }
             }
             Some(RulesCmd::Disable { ids }) => {
                 let mut mgr = ctx.load_rules();
+                let mut changed = 0usize;
+                let mut failed = false;
                 for id in &ids {
-                    mgr.set_rule_enabled(id, false).unwrap_or_else(|e| {
-                        eprintln!("{e}");
-                    });
+                    match mgr.set_rule_enabled(id, false) {
+                        Ok(()) => changed += 1,
+                        Err(e) => {
+                            eprintln!("error: {e}");
+                            failed = true;
+                        }
+                    }
                 }
-                mgr.save_prefs()
-                    .unwrap_or_else(|e| eprintln!("warn: save prefs: {e}"));
-                println!("disabled {} rule(s)", ids.len());
+                if changed > 0 {
+                    if let Err(e) = mgr.save_prefs() {
+                        exit_err(format!("save prefs: {e}"));
+                    }
+                }
+                println!("disabled {changed} rule(s)");
+                if failed {
+                    std::process::exit(1);
+                }
             }
             Some(RulesCmd::Reset { ids, all }) => {
                 let mut mgr = ctx.load_rules();
                 if all {
                     mgr.reset_all();
-                    mgr.save_prefs()
-                        .unwrap_or_else(|e| eprintln!("warn: save prefs: {e}"));
+                    if let Err(e) = mgr.save_prefs() {
+                        exit_err(format!("save prefs: {e}"));
+                    }
                     println!("prefs reset");
                 } else if ids.is_empty() {
                     eprintln!("pass rule ids or --all");
+                    std::process::exit(2);
                 } else {
                     for id in &ids {
                         mgr.reset_rule(id);
                     }
-                    mgr.save_prefs()
-                        .unwrap_or_else(|e| eprintln!("warn: save prefs: {e}"));
+                    if let Err(e) = mgr.save_prefs() {
+                        exit_err(format!("save prefs: {e}"));
+                    }
                     println!("cleared {} override(s)", ids.len());
                 }
             }
             Some(RulesCmd::Category { action, name }) => {
                 let mut mgr = ctx.load_rules();
-                match action {
-                    CatAction::On => mgr.set_category_enabled(&name, true).expect("category"),
-                    CatAction::Off => mgr.set_category_enabled(&name, false).expect("category"),
-                    CatAction::Reset => mgr.reset_category(&name),
+                let res = match action {
+                    CatAction::On => mgr.set_category_enabled(&name, true),
+                    CatAction::Off => mgr.set_category_enabled(&name, false),
+                    CatAction::Reset => {
+                        mgr.reset_category(&name);
+                        Ok(())
+                    }
+                };
+                if let Err(e) = res {
+                    exit_err(e);
                 }
                 let label = match action {
                     CatAction::On => "on",
@@ -856,16 +928,22 @@ fn main() {
                     CatAction::Reset => "reset",
                 };
                 if let Err(e) = mgr.save_prefs() {
-                    eprintln!("warn: save prefs: {e}");
+                    exit_err(format!("save prefs: {e}"));
                 }
                 println!("category {name} → {label}");
             }
             Some(RulesCmd::Tag { action, name }) => {
                 let mut mgr = ctx.load_rules();
-                match action {
-                    CatAction::On => mgr.set_tag_enabled(&name, true).expect("tag"),
-                    CatAction::Off => mgr.set_tag_enabled(&name, false).expect("tag"),
-                    CatAction::Reset => mgr.reset_tag(&name),
+                let res = match action {
+                    CatAction::On => mgr.set_tag_enabled(&name, true),
+                    CatAction::Off => mgr.set_tag_enabled(&name, false),
+                    CatAction::Reset => {
+                        mgr.reset_tag(&name);
+                        Ok(())
+                    }
+                };
+                if let Err(e) = res {
+                    exit_err(e);
                 }
                 let label = match action {
                     CatAction::On => "on",
@@ -873,7 +951,7 @@ fn main() {
                     CatAction::Reset => "reset",
                 };
                 if let Err(e) = mgr.save_prefs() {
-                    eprintln!("warn: save prefs: {e}");
+                    exit_err(format!("save prefs: {e}"));
                 }
                 println!("tag {name} → {label}");
             }
@@ -935,7 +1013,9 @@ fn main() {
                 .as_ref()
                 .map(|d| vec![d.clone()])
                 .unwrap_or_else(space_clean::default_rules_dirs);
-            let pack = space_clean::ProtectionPack::load_many(&dirs).expect("protection rules");
+            let pack = space_clean::ProtectionPack::load_many(&dirs).unwrap_or_else(|e| {
+                exit_err(format!("load protection rules: {e}"));
+            });
             let rules: Vec<_> = pack
                 .rules
                 .iter()
@@ -972,45 +1052,17 @@ fn main() {
                 include_disabled: all,
                 min_age_override: min_age,
                 prefs_min_age: mgr.prefs.min_age.clone(),
+                cancel: None,
             };
             let report = if all {
-                let rules: Vec<_> = mgr
-                    .pack
-                    .rules
-                    .iter()
-                    .filter(|r| r.platform.matches_host())
-                    .filter(|r| {
-                        if categories.is_empty() {
-                            true
-                        } else {
-                            categories.iter().any(|c| c == &r.category || c == &r.id)
-                        }
-                    })
-                    .filter(|r| kind.map(|k| r.kind == k).unwrap_or(true))
-                    .filter(|r| risk.map(|rk| r.risk == rk).unwrap_or(true))
-                    .filter(|r| {
-                        max_risk
-                            .map(|max| r.risk.rank() <= max.rank())
-                            .unwrap_or(true)
-                    })
-                    .filter(|r| {
-                        if tags.is_empty() {
-                            true
-                        } else {
-                            tags.iter().all(|t| {
-                                let n = space_clean::normalize_tag(t);
-                                r.tags.iter().any(|rt| rt == &n)
-                            })
-                        }
-                    })
-                    .collect();
-                scan_rules(rules, &opts).expect("junk scan")
+                let rules = mgr.scan_rules_unrestricted(&categories, &tags, kind, risk, max_risk);
+                scan_rules(rules, &opts).unwrap_or_else(|e| exit_err(format!("junk scan: {e}")))
             } else {
                 let mut rules = mgr.scan_rules_filtered(&categories, &tags, kind, max_risk);
                 if let Some(rk) = risk {
                     rules.retain(|r| r.risk == rk);
                 }
-                scan_rules(rules, &opts).expect("junk scan")
+                scan_rules(rules, &opts).unwrap_or_else(|e| exit_err(format!("junk scan: {e}")))
             };
             println!(
                 "Junk scan · {} · {} findings · {} rules matched / {} scanned",
@@ -1040,7 +1092,25 @@ fn main() {
                     }
                     return;
                 }
-                let result = clean(&report, permanent).expect("clean");
+                let mut clean_report = report.clone();
+                if max_risk.is_none() && risk.is_none() {
+                    let before = clean_report.findings.len();
+                    clean_report
+                        .findings
+                        .retain(|f| f.report_only || f.risk_level() == space_clean::Risk::Low);
+                    let skipped_review = before.saturating_sub(clean_report.findings.len());
+                    if skipped_review > 0 {
+                        clean_report.total_bytes = clean_report
+                            .findings
+                            .iter()
+                            .fold(0u64, |sum, f| sum.saturating_add(f.bytes));
+                        eprintln!(
+                            "Skipped {skipped_review} medium/high-risk review finding(s); pass --max-risk medium to include them."
+                        );
+                    }
+                }
+                let result = clean(&clean_report, permanent)
+                    .unwrap_or_else(|e| exit_err(format!("clean: {e}")));
                 if permanent {
                     println!(
                         "Permanently deleted {} items · freed {} · {} errors · {} report-only skipped",
@@ -1067,7 +1137,7 @@ fn main() {
             paths,
             permanent,
             yes,
-        } => run_rm(paths, permanent, yes),
+        } => run_rm(&ctx, paths, permanent, yes),
     }
 }
 
@@ -1079,7 +1149,10 @@ struct RmTarget {
     bytes: u64,
 }
 
-fn run_rm(paths: Vec<PathBuf>, permanent: bool, yes: bool) {
+fn run_rm(ctx: &CliContext, paths: Vec<PathBuf>, permanent: bool, yes: bool) {
+    if let Some(dir) = &ctx.rules {
+        space_clean::protection::set_rules_dirs(std::slice::from_ref(dir));
+    }
     let mut raw_targets = Vec::new();
     let mut errors = Vec::new();
     for path in paths {
@@ -1134,19 +1207,26 @@ fn run_rm(paths: Vec<PathBuf>, permanent: bool, yes: bool) {
     }
 
     let mut deleted_items = 0usize;
-    if permanent {
-        let mut candidates = Vec::new();
-        for t in targets {
-            match revalidate_path(&t.path, t.is_dir, None, 0, true) {
-                Ok(true) => candidates.push(DeleteCandidate {
-                    path: t.path,
-                    bytes: t.bytes,
-                    is_dir: t.is_dir,
-                }),
-                Ok(false) => deleted_items += 1,
-                Err(reason) => errors.push(format!("{}: {reason}", t.path.display())),
-            }
+    let mut candidates = Vec::new();
+    for t in targets {
+        match revalidate_path(&t.path, t.is_dir, None, 0, true) {
+            Ok(true) => candidates.push(DeleteCandidate {
+                path: t.path,
+                bytes: t.bytes,
+                is_dir: t.is_dir,
+            }),
+            Ok(false) => deleted_items += 1,
+            Err(reason) => errors.push(format!("{}: {reason}", t.path.display())),
         }
+    }
+    candidates.sort_by(|a, b| {
+        a.path
+            .parent()
+            .cmp(&b.path.parent())
+            .then_with(|| a.path.cmp(&b.path))
+    });
+
+    if permanent {
         let mut files_deleted = 0usize;
         let mut folders_deleted = 0usize;
         if !candidates.is_empty() {
@@ -1177,7 +1257,7 @@ fn run_rm(paths: Vec<PathBuf>, permanent: bool, yes: bool) {
             errors.len()
         );
     } else {
-        for chunk in targets.chunks(TRASH_BATCH_SIZE) {
+        for chunk in candidates.chunks(TRASH_BATCH_SIZE) {
             let batch: Vec<PathBuf> = chunk.iter().map(|t| t.path.clone()).collect();
             for (path, outcome) in batch.iter().zip(trash_paths_batch(&batch)) {
                 match outcome {
@@ -1225,19 +1305,21 @@ impl CliContext {
     }
 
     fn load_rules(&self) -> RuleManager {
-        if let Some(dir) = &self.rules {
-            RuleManager::load_with_dirs(std::slice::from_ref(dir)).expect("rules")
+        let res = if let Some(dir) = &self.rules {
+            RuleManager::load_with_dirs(std::slice::from_ref(dir))
         } else {
-            RuleManager::load_default().expect("rules")
-        }
+            RuleManager::load_default()
+        };
+        res.unwrap_or_else(|e| exit_err(format!("load rules: {e}")))
     }
 
     fn open_cache(&self) -> CacheStore {
-        if let Some(dir) = &self.cache_dir {
-            CacheStore::with_dir(dir.clone()).expect("cache dir")
+        let res = if let Some(dir) = &self.cache_dir {
+            CacheStore::with_dir(dir.clone())
         } else {
-            CacheStore::open().expect("cache dir")
-        }
+            CacheStore::open()
+        };
+        res.unwrap_or_else(|e| exit_err(format!("open cache dir: {e}")))
     }
 
     fn options_affect_tree(&self) -> bool {

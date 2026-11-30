@@ -1,7 +1,10 @@
 //! Local Time Machine / APFS snapshot listing and cleanup (macOS).
 
 #[cfg(target_os = "macos")]
-use std::process::Command;
+use std::time::Duration;
+
+#[cfg(target_os = "macos")]
+use crate::volumes::run_cmd_bounded;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -96,9 +99,11 @@ fn list_via_diskutil() -> Vec<LocalSnapshot> {
     if device.is_empty() {
         return Vec::new();
     }
-    let out = Command::new("diskutil")
-        .args(["apfs", "listSnapshots", &device])
-        .output();
+    let out = run_cmd_bounded(
+        "diskutil",
+        &["apfs", "listSnapshots", &device],
+        Duration::from_secs(15),
+    );
     let Ok(o) = out else {
         return Vec::new();
     };
@@ -133,9 +138,11 @@ fn parse_diskutil_snapshots(text: &str) -> Vec<LocalSnapshot> {
 
 #[cfg(target_os = "macos")]
 fn list_via_tmutil() -> Vec<LocalSnapshot> {
-    let out = Command::new("tmutil")
-        .args(["listlocalsnapshots", "/"])
-        .output();
+    let out = run_cmd_bounded(
+        "tmutil",
+        &["listlocalsnapshots", "/"],
+        Duration::from_secs(15),
+    );
     let Ok(o) = out else {
         return Vec::new();
     };
@@ -175,10 +182,12 @@ fn classify_snapshot(name: String, purgeable: bool) -> LocalSnapshot {
 
 #[cfg(target_os = "macos")]
 fn volume_device(mount: &str) -> Option<String> {
-    let out = Command::new("diskutil")
-        .args(["info", "-plist", mount])
-        .output()
-        .ok()?;
+    let out = run_cmd_bounded(
+        "diskutil",
+        &["info", "-plist", mount],
+        Duration::from_secs(12),
+    )
+    .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -235,9 +244,11 @@ pub fn delete_old_tm_locals(keep_newest: usize) -> CleanReport {
             let Some(date) = &snap.date else {
                 continue;
             };
-            let out = Command::new("tmutil")
-                .args(["deletelocalsnapshots", date])
-                .output();
+            let out = run_cmd_bounded(
+                "tmutil",
+                &["deletelocalsnapshots", date],
+                Duration::from_secs(20),
+            );
             match out {
                 Ok(o) if o.status.success() => deleted += 1,
                 Ok(o) => {
@@ -252,14 +263,16 @@ pub fn delete_old_tm_locals(keep_newest: usize) -> CleanReport {
                 Err(e) => errors.push(format!("{date}: {e}")),
             }
         }
-        let _ = Command::new("tmutil")
-            .args([
+        let _ = run_cmd_bounded(
+            "tmutil",
+            &[
                 "thinlocalsnapshots",
                 "/System/Volumes/Data",
                 "1000000000000",
                 "4",
-            ])
-            .output();
+            ],
+            Duration::from_secs(25),
+        );
         deleted
     };
 

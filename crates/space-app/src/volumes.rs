@@ -2,9 +2,70 @@
 
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+#[cfg(target_os = "macos")]
+use std::time::{Duration, Instant};
 
 use sysinfo::Disks;
+
+#[cfg(target_os = "macos")]
+pub(crate) fn run_cmd_bounded(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> std::io::Result<Output> {
+    use std::io::Read as _;
+
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut out_pipe = child.stdout.take();
+    let mut err_pipe = child.stderr.take();
+    let out_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = out_pipe.take() {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = err_pipe.take() {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait()? {
+            Some(status) => break status,
+            None => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = out_handle.join();
+                    let _ = err_handle.join();
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        format!("{program} timed out after {}s", timeout.as_secs()),
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        }
+    };
+    let stdout = out_handle.join().unwrap_or_default();
+    let stderr = err_handle.join().unwrap_or_default();
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
 
 #[derive(Debug, Clone)]
 pub struct VolumeInfo {
@@ -160,17 +221,19 @@ fn enrich_apfs(vols: &mut [VolumeInfo]) {
 
 #[cfg(target_os = "macos")]
 fn apfs_volume_stats(mount: &str) -> Option<(u64, u32)> {
-    let out = Command::new("diskutil")
-        .args(["info", "-plist", mount])
-        .output()
-        .ok()?;
+    let out = run_cmd_bounded(
+        "diskutil",
+        &["info", "-plist", mount],
+        Duration::from_secs(12),
+    )
+    .ok()?;
     if !out.status.success() {
         return None;
     }
     let txt = String::from_utf8_lossy(&out.stdout);
     let consumed =
         plist_u64(&txt, "VolumeUsedSpace").or_else(|| plist_u64(&txt, "CapacityInUse"))?;
-    let snaps = snapshot_count_for_mount(mount);
+    let snaps = snapshot_count_for_plist(&txt);
     Some((consumed, snaps))
 }
 
@@ -185,24 +248,16 @@ fn plist_u64(plist: &str, key: &str) -> Option<u64> {
 }
 
 #[cfg(target_os = "macos")]
-fn snapshot_count_for_mount(mount: &str) -> u32 {
-    let info = Command::new("diskutil")
-        .args(["info", "-plist", mount])
-        .output()
-        .ok();
-    let device = info
-        .as_ref()
-        .and_then(|o| {
-            let t = String::from_utf8_lossy(&o.stdout);
-            plist_string(&t, "DeviceIdentifier")
-        })
-        .unwrap_or_default();
+fn snapshot_count_for_plist(info_plist: &str) -> u32 {
+    let device = plist_string(info_plist, "DeviceIdentifier").unwrap_or_default();
     if device.is_empty() {
         return tmutil_snapshot_lines();
     }
-    let out = Command::new("diskutil")
-        .args(["apfs", "listSnapshots", &device])
-        .output();
+    let out = run_cmd_bounded(
+        "diskutil",
+        &["apfs", "listSnapshots", &device],
+        Duration::from_secs(12),
+    );
     match out {
         Ok(o) if o.status.success() => {
             let t = String::from_utf8_lossy(&o.stdout);
@@ -226,17 +281,19 @@ fn plist_string(plist: &str, key: &str) -> Option<String> {
 
 #[cfg(target_os = "macos")]
 fn tmutil_snapshot_lines() -> u32 {
-    Command::new("tmutil")
-        .args(["listlocalsnapshots", "/"])
-        .output()
-        .ok()
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .filter(|l| l.contains("com.apple."))
-                .count() as u32
-        })
-        .unwrap_or(0)
+    run_cmd_bounded(
+        "tmutil",
+        &["listlocalsnapshots", "/"],
+        Duration::from_secs(15),
+    )
+    .ok()
+    .map(|o| {
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter(|l| l.contains("com.apple."))
+            .count() as u32
+    })
+    .unwrap_or(0)
 }
 
 fn should_skip_mount(mount: &Path) -> bool {

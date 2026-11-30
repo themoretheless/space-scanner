@@ -1,6 +1,5 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -349,7 +348,7 @@ fn compute_basket_items(
                 .filter_map(|id| {
                     let node = tree.try_node(id)?;
                     Some(BasketItem {
-                        path: PathBuf::from(tree.path_string(id)),
+                        path: tree.fs_path(id),
                         bytes: node.size(size_mode),
                         is_dir: node.is_dir,
                         junk_guard: None,
@@ -544,6 +543,7 @@ mod tests {
     use super::*;
     use crate::downloads::{DownloadItem, DownloadKind};
     use space_core::Node;
+    use std::path::PathBuf;
 
     fn sample_tree() -> Arc<SpaceTree> {
         Arc::new(SpaceTree {
@@ -601,6 +601,8 @@ mod tests {
             hardlink_candidates: 0,
             hardlinks_deduped: 0,
             skipped_roots: Vec::new(),
+            raw_root_bytes: None,
+            raw_names: std::collections::HashMap::new(),
         })
     }
 

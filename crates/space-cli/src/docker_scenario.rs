@@ -1,6 +1,10 @@
 //! Docker-owned data is inventoried through Docker, never filesystem cleanup.
 use serde::{Deserialize, Serialize};
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const DOCKER_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Deserialize, Serialize)]
 struct Volume {
@@ -35,20 +39,7 @@ struct Inventory {
 }
 
 pub fn run(json: bool) -> Result<(), Box<dyn std::error::Error>> {
-    let output = match Command::new("docker")
-        .args(["system", "df", "-v", "--format", "{{json .}}"])
-        .output()
-    {
-        Ok(output) => output,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(
-                "Docker CLI not found in PATH. Install Docker Desktop / docker-cli, \
-                 or run this scenario on the machine where Docker is installed."
-                    .into(),
-            )
-        }
-        Err(error) => return Err(format!("cannot run docker: {error}").into()),
-    };
+    let output = run_docker_df_bounded()?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stderr = stderr.trim();
@@ -112,6 +103,76 @@ pub fn run(json: bool) -> Result<(), Box<dyn std::error::Error>> {
     );
     println!("This scenario never removes volumes or Docker.raw. Docker reclaimable space is not a guarantee of immediately recovered Mac disk space.");
     Ok(())
+}
+
+fn run_docker_df_bounded() -> Result<std::process::Output, Box<dyn std::error::Error>> {
+    let mut child = match Command::new("docker")
+        .args(["system", "df", "-v", "--format", "{{json .}}"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(
+                "Docker CLI not found in PATH. Install Docker Desktop / docker-cli, \
+                 or run this scenario on the machine where Docker is installed."
+                    .into(),
+            )
+        }
+        Err(error) => return Err(format!("cannot run docker: {error}").into()),
+    };
+
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let out_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stdout_pipe.take() {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stderr_pipe.take() {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + DOCKER_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = out_thread.join();
+                    let _ = err_thread.join();
+                    return Err(format!(
+                        "`docker system df` timed out after {}s (daemon hung or unresponsive)",
+                        DOCKER_TIMEOUT.as_secs()
+                    )
+                    .into());
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("failed waiting on docker: {error}").into());
+            }
+        }
+    };
+
+    let stdout = out_thread.join().unwrap_or_default();
+    let stderr = err_thread.join().unwrap_or_default();
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 /// `--format` on `system df -v` arrived with Docker CLI 23; older CLIs reject

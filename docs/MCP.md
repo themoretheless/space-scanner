@@ -29,8 +29,11 @@ Example configuration for clients that accept `mcpServers` JSON (replace the pat
 |---|---|---|
 | `scan_disk` | Absolute directory `path` | `scan_id`, root node ID, file count, apparent/allocated bytes and skipped errors |
 | `disk_page` | `scan_id`, optional `node_id`, `offset`, `limit` | Directory children, total and `next_offset` |
+| `largest_entries` | `scan_id`, optional `kind`, `apparent`, `limit` | Largest files/directories across the scan |
+| `oldest_files` | `scan_id`, optional `min_bytes`, `apparent`, `limit` | Oldest large files by `mtime_unix` across the scan |
 | `scan_junk` | Optional `categories` (category names or rule IDs) | `scan_id`, finding/byte counts and skipped-root count |
 | `junk_page` | `scan_id`, `offset`, `limit` | Findings, total and `next_offset` |
+| `inspect_path` | Absolute `path`, optional `junk_scan_id` | Live metadata, safety/protection checks, nearby project hints and snapshot junk evidence |
 | `search_rules` | Optional `query`, `limit` | Host-platform rule summaries, match count and truncation flag |
 | `rule_details` | Exact rule `id` | Full rule and effective enabled/minimum-age settings |
 
@@ -55,13 +58,13 @@ be written by the shared loader. No tool deletes files or changes rule
 preferences.
 
 One scan (`scan_disk`, `scan_junk`) runs at a time; a concurrent scan request
-receives `busy`. Page reads, `largest_entries`, `inspect_path`, `search_rules`
-and `rule_details` do not take the scan slot and remain available during scans.
-Scans finish as one tool call; set the client's tool timeout appropriately for
-large disks. A `notifications/cancelled` for a running `scan_disk` stops the
-filesystem walk within about 100 ms and releases the slot; the request then
-fails with `scan cancelled by client` and the previous scan result is kept.
-There is no cleanup tool in this version.
+receives `busy`. Page reads, `largest_entries`, `oldest_files`, `inspect_path`,
+`search_rules` and `rule_details` do not take the scan slot and remain available
+during scans. Scans finish as one tool call; set the client's tool timeout
+appropriately for large disks. A `notifications/cancelled` for a running
+`scan_disk` or `scan_junk` stops the filesystem walk promptly and releases the
+slot; the request then fails with `scan cancelled by client` and the previous
+scan result is kept. There is no cleanup tool in this version.
 
 ## Verification
 
@@ -75,13 +78,16 @@ scan IDs and preservation of fixture files.
 
 ## Finding large entries and assessing junk
 
-Two additional tools support investigation:
+Three additional tools support investigation:
 
 - `largest_entries(scan_id, kind, apparent, limit)` ranks the entire retained disk
   tree, with `kind` set to `files`, `directories` or `all`. Ranking defaults to
   allocated bytes; `apparent: true` uses logical bytes. The root and synthetic
   small-file aggregates are excluded. Results include display paths, sizes and
   file counts. Directory totals overlap their descendants and must not be summed.
+- `oldest_files(scan_id, min_bytes, apparent, limit)` ranks all retained files at
+  or above `min_bytes` (default 100 MiB) with a known `mtime_unix` oldest-first,
+  breaking ties by larger size then name.
 - `inspect_path(path, junk_scan_id?)` reads live entry metadata, timestamps,
   permissions and existing safety/protection checks. It collects nearby project
   markers and application-bundle/cache-name hints without reading file contents.

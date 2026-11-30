@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use regex_automata::{meta::Regex, util::syntax};
@@ -58,6 +59,12 @@ pub struct SpaceTree {
     /// Bounded sample of directories/subpaths skipped during scan.
     #[serde(default)]
     pub skipped_roots: Vec<String>,
+    /// Exact raw filesystem bytes for `root` and any node whose `name` was
+    /// NFC-normalized or lossily UTF-8 decoded. Sparse: empty on ASCII/NFC trees.
+    #[serde(default)]
+    pub raw_root_bytes: Option<Box<[u8]>>,
+    #[serde(default)]
+    pub raw_names: HashMap<u32, Box<[u8]>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,6 +192,64 @@ impl SpaceTree {
             path.push('/');
         }
         path
+    }
+
+    /// Reconstructs the exact filesystem `PathBuf` for `id`, preserving raw
+    /// NFD or non-UTF-8 component bytes recorded during scanning.
+    pub fn fs_path(&self, id: NodeId) -> PathBuf {
+        let chain = self.path_to(id);
+        let mut out = self.root_fs_path();
+        for &nid in chain.iter().skip(1) {
+            if let Some(raw) = self.raw_names.get(&nid.0) {
+                out.push(decode_raw_os_string(raw));
+            } else if let Some(n) = self.try_node(nid) {
+                out.push(&n.name);
+            }
+        }
+        out
+    }
+
+    /// Exact `PathBuf` for the tree's root directory.
+    pub fn root_fs_path(&self) -> PathBuf {
+        if let Some(raw) = &self.raw_root_bytes {
+            PathBuf::from(decode_raw_os_string(raw))
+        } else {
+            PathBuf::from(&self.root_path)
+        }
+    }
+
+    /// Locates the `NodeId` for `path`, matching either exact raw filesystem
+    /// bytes or NFC-normalized display names (e.g. macOS NFD vs NFC paths).
+    pub fn find_path(&self, path: &Path) -> Option<NodeId> {
+        use unicode_normalization::UnicodeNormalization;
+
+        let root_fs = self.root_fs_path();
+        let rel = path
+            .strip_prefix(&root_fs)
+            .or_else(|_| path.strip_prefix(&self.root_path))
+            .ok()?;
+        let mut id = self.root;
+        for comp in rel.components() {
+            let comp_os = comp.as_os_str();
+            let comp_raw = encode_raw_os_str(comp_os);
+            let comp_lossy = comp_os.to_string_lossy();
+            let comp_nfc: String = comp_lossy.nfc().collect();
+            id = *self.children(id).iter().find(|&&cid| {
+                let Some(node) = self.try_node(cid) else {
+                    return false;
+                };
+                if node.synthetic {
+                    return false;
+                }
+                if let Some(raw) = self.raw_names.get(&cid.0) {
+                    if raw.as_ref() == comp_raw.as_slice() {
+                        return true;
+                    }
+                }
+                node.name == comp_lossy.as_ref() || node.name == comp_nfc
+            })?;
+        }
+        Some(id)
     }
 
     /// Validate structural invariants after cache load or mutation.
@@ -573,34 +638,85 @@ impl SpaceTree {
             .then_with(|| na.name.cmp(&nb.name))
     }
 
-    /// Remove node from parent and subtract sizes up the ancestor chain.
+    pub(crate) fn sort_node_children(&mut self, id: NodeId, mode: SizeMode) {
+        let Some(is_dir) = self.try_node(id).map(|n| n.is_dir) else {
+            return;
+        };
+        if !is_dir {
+            return;
+        }
+        let mut kids = std::mem::take(&mut self.nodes[id.0 as usize].children);
+        kids.sort_by(|&a, &b| self.compare_nodes(a, b, mode));
+        self.nodes[id.0 as usize].children = kids;
+    }
+
+    /// Remove node from parent, tombstone removed subtree, and subtract sizes up the ancestor chain.
     pub fn remove_node(&mut self, id: NodeId) {
+        if id == self.root {
+            return;
+        }
         let Some((parent, apparent, allocated, file_count)) = self
             .try_node(id)
             .map(|n| (n.parent, n.apparent_size, n.allocated_size, n.file_count))
         else {
             return;
         };
-        if let Some(pid) = parent {
-            if let Some(pnode) = self.try_node_mut(pid) {
-                pnode.children.retain(|c| *c != id);
+        let Some(pid) = parent else {
+            return;
+        };
+        if let Some(pnode) = self.try_node_mut(pid) {
+            let before = pnode.children.len();
+            pnode.children.retain(|c| *c != id);
+            if pnode.children.len() == before {
+                return;
             }
-            let limit = self.nodes.len();
-            let mut cur = Some(pid);
-            let mut steps = 0usize;
-            while let Some(cid) = cur {
-                if steps >= limit {
-                    break;
-                }
-                steps += 1;
-                let Some(n) = self.try_node_mut(cid) else {
-                    break;
-                };
-                n.apparent_size = n.apparent_size.saturating_sub(apparent);
-                n.allocated_size = n.allocated_size.saturating_sub(allocated);
-                n.file_count = n.file_count.saturating_sub(file_count);
-                cur = n.parent;
+        } else {
+            return;
+        }
+
+        // Tombstone `id` and all its descendants so flat `tree.nodes` scans
+        // (`largest_entries`, `oldest_entries`) never surface deleted items.
+        let mut stack = vec![id];
+        let mut removed_count = 0u64;
+        let limit = self.nodes.len();
+        while let Some(cur_id) = stack.pop() {
+            if removed_count as usize >= limit {
+                break;
             }
+            self.raw_names.remove(&cur_id.0);
+            if let Some(node) = self.try_node_mut(cur_id) {
+                let kids = std::mem::take(&mut node.children);
+                stack.extend(kids);
+                node.parent = None;
+                node.apparent_size = 0;
+                node.allocated_size = 0;
+                node.file_count = 0;
+                node.mtime_unix = 0;
+                node.synthetic = true;
+                removed_count += 1;
+            }
+        }
+        self.item_count = self.item_count.saturating_sub(removed_count);
+
+        let mut ancestors = Vec::new();
+        let mut cur = Some(pid);
+        let mut steps = 0usize;
+        while let Some(cid) = cur {
+            if steps >= limit {
+                break;
+            }
+            steps += 1;
+            let Some(n) = self.try_node_mut(cid) else {
+                break;
+            };
+            n.apparent_size = n.apparent_size.saturating_sub(apparent);
+            n.allocated_size = n.allocated_size.saturating_sub(allocated);
+            n.file_count = n.file_count.saturating_sub(file_count);
+            ancestors.push(cid);
+            cur = n.parent;
+        }
+        for aid in ancestors {
+            self.sort_node_children(aid, SizeMode::OnDisk);
         }
     }
 
@@ -657,6 +773,100 @@ pub fn largest_entries(
         .collect()
 }
 
+/// Unbounded `O(N log K)` scan across all live non-synthetic files at or above
+/// `min_bytes` with known `mtime_unix > 0`, ordered oldest-first.
+pub fn oldest_entries(
+    tree: &SpaceTree,
+    mode: SizeMode,
+    min_bytes: u64,
+    limit: usize,
+) -> Vec<NodeId> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    // Keep the `limit` smallest `mtime_unix` entries using a max-heap on
+    // `(mtime_unix, Reverse(size), name_order_idx)`.
+    let mut heap =
+        std::collections::BinaryHeap::with_capacity(limit.saturating_add(1).min(tree.nodes.len()));
+    for (i, node) in tree.nodes.iter().enumerate() {
+        if i == tree.root.0 as usize
+            || node.is_dir
+            || node.synthetic
+            || node.mtime_unix == 0
+            || node.size(mode) < min_bytes
+        {
+            continue;
+        }
+        let key = (node.mtime_unix, std::cmp::Reverse(node.size(mode)), i);
+        heap.push(key);
+        if heap.len() > limit {
+            heap.pop();
+        }
+    }
+    let mut out: Vec<NodeId> = heap.into_iter().map(|(_, _, i)| NodeId(i as u32)).collect();
+    out.sort_unstable_by(|&a, &b| {
+        let (na, nb) = (tree.node(a), tree.node(b));
+        na.mtime_unix
+            .cmp(&nb.mtime_unix)
+            .then_with(|| nb.size(mode).cmp(&na.size(mode)))
+            .then_with(|| na.name.cmp(&nb.name))
+    });
+    out
+}
+
+pub(crate) fn encode_raw_os_str(s: &OsStr) -> Vec<u8> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        s.as_bytes().to_vec()
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let mut bytes = Vec::with_capacity(s.len() * 2);
+        for unit in s.encode_wide() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        bytes
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        s.as_encoded_bytes().to_vec()
+    }
+}
+
+pub(crate) fn decode_raw_os_string(bytes: &[u8]) -> OsString {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        OsStr::from_bytes(bytes).to_os_string()
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        let units: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes)
+            .collect();
+        OsString::from_wide(&units)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        String::from_utf8_lossy(bytes).into_owned().into()
+    }
+}
+
+pub(crate) fn raw_name_if_distinct(raw: &OsStr, display: &str) -> Option<Box<[u8]>> {
+    if raw == OsStr::new(display) {
+        None
+    } else {
+        Some(encode_raw_os_str(raw).into_boxed_slice())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -686,6 +896,8 @@ mod tests {
             hardlink_candidates: 0,
             hardlinks_deduped: 0,
             skipped_roots: Vec::new(),
+            raw_root_bytes: None,
+            raw_names: HashMap::new(),
         }
     }
 

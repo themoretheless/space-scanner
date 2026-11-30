@@ -13,7 +13,10 @@ use space_core::{NodeId, ScanEvent, SpaceTree};
 use std::time::Duration;
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
 };
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -113,8 +116,8 @@ fn limit(value: usize) -> anyhow::Result<usize> {
 #[derive(Default)]
 struct State {
     next_id: u64,
-    disk: Option<(u64, SpaceTree)>,
-    junk: Option<(u64, space_clean::ScanReport)>,
+    disk: Option<(u64, Arc<SpaceTree>)>,
+    junk: Option<(u64, Arc<space_clean::ScanReport>)>,
     /// Catalog + prefs reused while the rule sources' fingerprint is unchanged.
     rules: Option<RuleManager>,
 }
@@ -122,7 +125,7 @@ struct State {
 /// The rule manager for the discovered rule directories. The shared pack
 /// loader fingerprints the YAML sources (stat fast path); when it hands back
 /// the same `Arc` the cached manager is reused, otherwise prefs and catalog
-/// are reloaded.
+/// are reloaded outside the state lock.
 fn rule_manager(state: &Mutex<State>) -> anyhow::Result<RuleManager> {
     let dirs = space_clean::default_rules_dirs();
     anyhow::ensure!(
@@ -131,16 +134,21 @@ fn rule_manager(state: &Mutex<State>) -> anyhow::Result<RuleManager> {
         space_clean::RULES_DIR_ENV
     );
     let pack = space_clean::RulePack::load_many_shared(&dirs)?;
-    let mut state = state
-        .lock()
-        .map_err(|_| anyhow::anyhow!("scan state unavailable"))?;
-    if let Some(cached) = &state.rules {
-        if Arc::ptr_eq(&cached.pack, &pack) {
-            return Ok(cached.clone());
+    {
+        let guard = state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("scan state unavailable"))?;
+        if let Some(cached) = &guard.rules {
+            if Arc::ptr_eq(&cached.pack, &pack) {
+                return Ok(cached.clone());
+            }
         }
     }
     let manager = RuleManager::load_with_dirs(&dirs)?;
-    state.rules = Some(manager.clone());
+    let mut guard = state
+        .lock()
+        .map_err(|_| anyhow::anyhow!("scan state unavailable"))?;
+    guard.rules = Some(manager.clone());
     Ok(manager)
 }
 
@@ -222,9 +230,12 @@ impl Scanner {
     async fn largest_entries(&self, Parameters(args): Parameters<LargestArgs>) -> CallToolResult {
         self.read(move |state| {
             let limit = limit(args.limit)?;
-            let state = state.lock().map_err(|_| anyhow::anyhow!("scan state unavailable"))?;
-            let (id, tree) = state.disk.as_ref().ok_or_else(|| anyhow::anyhow!("run scan_disk first"))?;
-            anyhow::ensure!(*id == args.scan_id, "scan_id expired; run scan_disk again");
+            let (id, tree) = {
+                let guard = state.lock().map_err(|_| anyhow::anyhow!("scan state unavailable"))?;
+                let (id, tree) = guard.disk.as_ref().ok_or_else(|| anyhow::anyhow!("run scan_disk first"))?;
+                anyhow::ensure!(*id == args.scan_id, "scan_id expired; run scan_disk again");
+                (*id, Arc::clone(tree))
+            };
             let (dirs, files) = match args.kind {
                 EntryKind::Files => (false, true),
                 EntryKind::Directories => (true, false),
@@ -234,7 +245,7 @@ impl Scanner {
             let eligible = tree.nodes.iter().enumerate()
                 .filter(|(i, node)| *i != tree.root.0 as usize && !node.synthetic && ((node.is_dir && dirs) || (!node.is_dir && files)))
                 .count();
-            let items: Vec<_> = space_core::largest_entries(tree, mode, limit, dirs, files).into_iter().map(|id| {
+            let items: Vec<_> = space_core::largest_entries(&tree, mode, limit, dirs, files).into_iter().map(|id| {
                 let node = tree.node(id);
                 json!({"node_id":id.0,"display_path":tree.path_string(id),"is_dir":node.is_dir,"apparent_bytes":node.apparent_size,"allocated_bytes":node.allocated_size,"files":node.file_count})
             }).collect();
@@ -249,14 +260,17 @@ impl Scanner {
     async fn oldest_files(&self, Parameters(args): Parameters<OldestArgs>) -> CallToolResult {
         self.read(move |state| {
             let limit = limit(args.limit)?;
-            let state = state.lock().map_err(|_| anyhow::anyhow!("scan state unavailable"))?;
-            let (id, tree) = state.disk.as_ref().ok_or_else(|| anyhow::anyhow!("run scan_disk first"))?;
-            anyhow::ensure!(*id == args.scan_id, "scan_id expired; run scan_disk again");
+            let (id, tree) = {
+                let guard = state.lock().map_err(|_| anyhow::anyhow!("scan state unavailable"))?;
+                let (id, tree) = guard.disk.as_ref().ok_or_else(|| anyhow::anyhow!("run scan_disk first"))?;
+                anyhow::ensure!(*id == args.scan_id, "scan_id expired; run scan_disk again");
+                (*id, Arc::clone(tree))
+            };
             let mode = if args.apparent { space_core::SizeMode::Apparent } else { space_core::SizeMode::OnDisk };
-            let eligible = tree.nodes.iter()
-                .filter(|node| !node.is_dir && !node.synthetic && node.mtime_unix != 0 && node.size(mode) >= args.min_bytes)
+            let eligible = tree.nodes.iter().enumerate()
+                .filter(|(i, node)| *i != tree.root.0 as usize && !node.is_dir && !node.synthetic && node.mtime_unix != 0 && node.size(mode) >= args.min_bytes)
                 .count();
-            let items: Vec<_> = tree.oldest_large_files(tree.root, mode, args.min_bytes, limit).into_iter().map(|id| {
+            let items: Vec<_> = space_core::oldest_entries(&tree, mode, args.min_bytes, limit).into_iter().map(|id| {
                 let node = tree.node(id);
                 json!({"node_id":id.0,"display_path":tree.path_string(id),"mtime_unix":node.mtime_unix,"apparent_bytes":node.apparent_size,"allocated_bytes":node.allocated_size})
             }).collect();
@@ -274,16 +288,27 @@ impl Scanner {
             if let Some(requested) = args.junk_scan_id {
                 anyhow::ensure!(!std::fs::symlink_metadata(&args.path)?.file_type().is_symlink(), "junk evidence for symlink targets is not evidence for the link itself");
                 let canonical = space_clean::safety::normalize(&args.path)?;
-                let state = state.lock().map_err(|_| anyhow::anyhow!("scan state unavailable"))?;
-                let (id, report) = state.junk.as_ref().ok_or_else(|| anyhow::anyhow!("run scan_junk first"))?;
-                anyhow::ensure!(*id == requested, "scan_id expired; run scan_junk again");
+                let (id, report) = {
+                    let guard = state.lock().map_err(|_| anyhow::anyhow!("scan state unavailable"))?;
+                    let (id, report) = guard.junk.as_ref().ok_or_else(|| anyhow::anyhow!("run scan_junk first"))?;
+                    anyhow::ensure!(*id == requested, "scan_id expired; run scan_junk again");
+                    (*id, Arc::clone(report))
+                };
                 let matches: Vec<_> = report
                     .findings
                     .iter()
                     .filter(|f| {
-                        let fp = space_clean::safety::normalize(&f.path)
-                            .unwrap_or_else(|_| f.path.clone());
-                        fp == canonical || (f.is_dir && canonical.starts_with(&fp))
+                        // Scan findings are already canonicalized on capture; only
+                        // normalize if a synthetic/relative path was injected.
+                        let fp = if f.path.is_absolute() {
+                            std::borrow::Cow::Borrowed(f.path.as_path())
+                        } else {
+                            space_clean::safety::normalize(&f.path)
+                                .map(std::borrow::Cow::Owned)
+                                .unwrap_or(std::borrow::Cow::Borrowed(f.path.as_path()))
+                        };
+                        fp.as_ref() == canonical.as_path()
+                            || (f.is_dir && canonical.starts_with(fp.as_ref()))
                     })
                     .collect();
                 result["junk_evidence"] = json!({"scan_id":id,"snapshot_only":true,"match_count":matches.len(),"findings":matches.iter().take(20).collect::<Vec<_>>(),"truncated":matches.len()>20,"meaning":"Prior finding includes this path; consult rule_details. No match does not prove this is valuable or disposable."});
@@ -304,7 +329,7 @@ impl Scanner {
         let cancel = context.ct.clone();
         self.work(move |state| {
             anyhow::ensure!(args.path.is_absolute(), "path must be absolute");
-            let path = args.path.canonicalize()?;
+            let path = space_clean::safety::strip_verbatim_prefix(&args.path.canonicalize()?);
             anyhow::ensure!(path.is_dir(), "path must be a directory");
             let scan = space_core::scan_path(path);
             loop {
@@ -316,12 +341,13 @@ impl Scanner {
                 }
                 match scan.events.recv_timeout(Duration::from_millis(100)) {
                     Ok(ScanEvent::Done(tree)) => {
+                        let tree = Arc::new(*tree);
                         let mut state = state.lock().map_err(|_| anyhow::anyhow!("scan state unavailable"))?;
                         state.next_id += 1;
                         let id = state.next_id;
                         let root = tree.node(tree.root);
                         let result = json!({"scan_id":id,"root":tree.root_path,"root_node_id":tree.root.0,"apparent_bytes":root.apparent_size,"allocated_bytes":root.allocated_size,"files":root.file_count,"skipped_errors":tree.skipped_errors});
-                        state.disk = Some((id, *tree));
+                        state.disk = Some((id, tree));
                         return Ok(result);
                     }
                     Ok(ScanEvent::Error(e)) => anyhow::bail!(e),
@@ -337,18 +363,20 @@ impl Scanner {
         description = "Read one directory from a completed disk scan. Synthetic nodes aggregate small files and are not filesystem paths.",
         annotations(read_only_hint = true)
     )]
-    fn disk_page(&self, Parameters(args): Parameters<PageArgs>) -> CallToolResult {
-        response((|| {
+    async fn disk_page(&self, Parameters(args): Parameters<PageArgs>) -> CallToolResult {
+        self.read(move |state| {
             let limit = limit(args.limit)?;
-            let state = self
-                .state
-                .lock()
-                .map_err(|_| anyhow::anyhow!("scan state unavailable"))?;
-            let (id, tree) = state
-                .disk
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("run scan_disk first"))?;
-            anyhow::ensure!(*id == args.scan_id, "scan_id expired; run scan_disk again");
+            let (id, tree) = {
+                let guard = state
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("scan state unavailable"))?;
+                let (id, tree) = guard
+                    .disk
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("run scan_disk first"))?;
+                anyhow::ensure!(*id == args.scan_id, "scan_id expired; run scan_disk again");
+                (*id, Arc::clone(tree))
+            };
             let node = tree
                 .try_node(args.node_id.map(NodeId).unwrap_or(tree.root))
                 .ok_or_else(|| anyhow::anyhow!("unknown node_id"))?;
@@ -364,51 +392,77 @@ impl Scanner {
             Ok(
                 json!({"scan_id":id,"total":node.children.len(),"items":items,"next_offset":next_offset.map_or(Value::Null, Value::from)}),
             )
-        })())
+        }).await
     }
     #[tool(
         description = "Scan enabled junk rules for this host, respecting saved preferences. Does not delete files. Use junk_page for findings.",
         annotations(read_only_hint = true)
     )]
-    async fn scan_junk(&self, Parameters(args): Parameters<JunkArgs>) -> CallToolResult {
-        self.work(move |state| {
+    async fn scan_junk(
+        &self,
+        Parameters(args): Parameters<JunkArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        let ct = context.ct.clone();
+        let cancel_flag = Arc::new(AtomicBool::new(ct.is_cancelled()));
+        let watcher_flag = Arc::clone(&cancel_flag);
+        let watcher = tokio::spawn(async move {
+            ct.cancelled().await;
+            watcher_flag.store(true, Ordering::Relaxed);
+        });
+        let result = self.work(move |state| {
+            if cancel_flag.load(Ordering::Relaxed) {
+                anyhow::bail!("scan cancelled by client");
+            }
             let manager = rule_manager(&state)?;
-            let opts = ScanOptions { prefs_min_age: manager.prefs.min_age.clone(), ..Default::default() };
+            let opts = ScanOptions {
+                prefs_min_age: manager.prefs.min_age.clone(),
+                cancel: Some(Arc::clone(&cancel_flag)),
+                ..Default::default()
+            };
             let report = space_clean::scan_rules(manager.scan_rules(&args.categories), &opts)?;
+            if cancel_flag.load(Ordering::Relaxed) {
+                anyhow::bail!("scan cancelled by client");
+            }
+            let report = Arc::new(report);
             let mut state = state.lock().map_err(|_| anyhow::anyhow!("scan state unavailable"))?;
             state.next_id += 1;
             let id = state.next_id;
             let result = json!({"scan_id":id,"total_bytes":report.total_bytes,"findings":report.findings.len(),"rules_scanned":report.rules_scanned,"rules_matched":report.rules_matched,"skipped_roots":report.skipped_roots.len()});
             state.junk = Some((id, report));
             Ok(result)
-        }).await
+        }).await;
+        watcher.abort();
+        result
     }
     #[tool(
         description = "Page through findings from the latest junk scan. Findings are candidates, not authorization to delete files.",
         annotations(read_only_hint = true)
     )]
-    fn junk_page(&self, Parameters(args): Parameters<PageArgs>) -> CallToolResult {
-        response((|| {
+    async fn junk_page(&self, Parameters(args): Parameters<PageArgs>) -> CallToolResult {
+        self.read(move |state| {
             let limit = limit(args.limit)?;
             anyhow::ensure!(
                 args.node_id.is_none(),
                 "node_id is only valid for disk_page"
             );
-            let state = self
-                .state
-                .lock()
-                .map_err(|_| anyhow::anyhow!("scan state unavailable"))?;
-            let (id, report) = state
-                .junk
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("run scan_junk first"))?;
-            anyhow::ensure!(*id == args.scan_id, "scan_id expired; run scan_junk again");
+            let (id, report) = {
+                let guard = state
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("scan state unavailable"))?;
+                let (id, report) = guard
+                    .junk
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("run scan_junk first"))?;
+                anyhow::ensure!(*id == args.scan_id, "scan_id expired; run scan_junk again");
+                (*id, Arc::clone(report))
+            };
             let (end, next_offset) = page_window(args.offset, limit, report.findings.len())?;
             let items: Vec<_> = report.findings[args.offset..end].iter().collect();
             Ok(
                 json!({"scan_id":id,"total":report.findings.len(),"items":items,"next_offset":next_offset.map_or(Value::Null, Value::from)}),
             )
-        })())
+        }).await
     }
     #[tool(
         description = "Search host-platform rules by text. Returns up to 200 summaries and total match count. Use rule_details for full conditions.",

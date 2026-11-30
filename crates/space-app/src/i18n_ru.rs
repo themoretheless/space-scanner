@@ -821,4 +821,16 @@ static RU: &[(&str, &str)] = &[
         "Moves items to Trash by default, with optional fast permanent deletion.",
         "По умолчанию перемещает в Корзину; доступно быстрое удаление навсегда.",
     ),
+    (
+        "Snapshots: nothing to remove ({}/{} kept)",
+        "Снимки: нечего удалять (оставлено {}/{})",
+    ),
+    (
+        "Removed {} snapshot(s), kept {} · reclaiming APFS space…",
+        "Удалено снимков: {}, оставлено: {} · освобождаю место APFS…",
+    ),
+    (
+        "Snapshot cleanup: deleted {} of {}, {} error(s)",
+        "Очистка снимков: удалено {} из {}, ошибок: {}",
+    ),
 ];

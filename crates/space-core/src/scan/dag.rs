@@ -31,12 +31,14 @@ pub(crate) struct DirRec {
     pub id: usize,
     pub parent: usize,
     pub name: String,
+    pub raw_name: Option<Box<[u8]>>,
     pub mtime_unix: u64,
 }
 
 pub(crate) struct FileRec {
     pub parent: usize,
     pub name: String,
+    pub raw_name: Option<Box<[u8]>>,
     pub apparent: u64,
     pub allocated: u64,
     pub mtime_unix: u64,

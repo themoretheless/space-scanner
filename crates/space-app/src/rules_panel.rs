@@ -45,6 +45,7 @@ pub struct RulesPanelState {
     pub dirty: bool,
     /// Cap rows drawn per frame for responsiveness with many rules.
     pub page_size: usize,
+    precomputed_present: Option<(Arc<space_clean::RulePack>, Arc<HashSet<String>>)>,
     facts: Option<Arc<DiskFacts>>,
     summary: Option<Arc<RuleSummary>>,
     page: Option<Arc<RulePage>>,
@@ -65,10 +66,20 @@ impl Default for RulesPanelState {
             error: None,
             dirty: false,
             page_size: 200,
+            precomputed_present: None,
             facts: None,
             summary: None,
             page: None,
         }
+    }
+}
+
+impl RulesPanelState {
+    pub fn set_present(&mut self, pack: Arc<space_clean::RulePack>, present: HashSet<String>) {
+        self.precomputed_present = Some((pack, Arc::new(present)));
+        self.facts = None;
+        self.summary = None;
+        self.page = None;
     }
 }
 
@@ -77,7 +88,7 @@ impl Default for RulesPanelState {
 struct DiskFacts {
     pack: Arc<space_clean::RulePack>,
     report_version: Option<u64>,
-    present: HashSet<String>,
+    present: Arc<HashSet<String>>,
     by_rule: HashMap<String, u64>,
 }
 
@@ -136,13 +147,20 @@ impl RulesPanelState {
                 return Arc::clone(facts);
             }
         }
-        let index = mgr.index();
-        let present = space_clean::rules_present_on_disk(
-            index
-                .host_positions()
-                .iter()
-                .map(|&position| &mgr.pack.rules[position]),
-        );
+        let present = match &self.precomputed_present {
+            Some((pack, present)) if Arc::ptr_eq(pack, &mgr.pack) => Arc::clone(present),
+            _ => {
+                let index = mgr.index();
+                let set = Arc::new(space_clean::rules_present_on_disk(
+                    index
+                        .host_positions()
+                        .iter()
+                        .map(|&position| &mgr.pack.rules[position]),
+                ));
+                self.precomputed_present = Some((Arc::clone(&mgr.pack), Arc::clone(&set)));
+                set
+            }
+        };
         let mut by_rule: HashMap<String, u64> = HashMap::new();
         for finding in report
             .map(|(_, report)| report.findings.as_slice())
@@ -344,6 +362,9 @@ pub fn draw(
             ))
             .changed()
         {
+            flags.apply_to_rule_prefs(&mut mgr.prefs, &mgr.pack);
+            state.dirty = true;
+            state.error = save(mgr);
             action = RulesAction::PrefsChanged;
         }
         if ui
@@ -351,6 +372,9 @@ pub fn draw(
             .on_hover_text(t("Scan/clean browser history. Off by default."))
             .changed()
         {
+            flags.apply_to_rule_prefs(&mut mgr.prefs, &mgr.pack);
+            state.dirty = true;
+            state.error = save(mgr);
             action = RulesAction::PrefsChanged;
         }
     });
@@ -867,11 +891,7 @@ fn draw_rule_row(
 fn rule_action(row: &RuleRow) -> &'static str {
     if row.report_only {
         "Automatic cleaning disabled"
-    } else if row
-        .details
-        .iter()
-        .any(|d| d.contains("preserving the configured root"))
-    {
+    } else if row.delete_mode == space_clean::DeleteMode::Contents {
         "Empties the folder"
     } else {
         "Moves to Trash"

@@ -1,8 +1,10 @@
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use bincode::Options as _;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -10,9 +12,14 @@ use crate::tree::SpaceTree;
 
 const CACHE_MAGIC: &[u8; 8] = b"SPSCACHE";
 /// Bump when `SpaceTree` / `Node` on-disk schema changes.
-pub const CACHE_VERSION: u32 = 6;
+pub const CACHE_VERSION: u32 = 7;
 const DEFAULT_MAX_CACHE_ENTRIES: usize = 32;
 const LAST_ACCESS_TOUCH_INTERVAL_SECS: u64 = 60;
+const MAX_META_BYTES: u64 = 1024 * 1024;
+const MAX_COMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_DECOMPRESSED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+static CACHE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Error)]
 pub enum CacheError {
@@ -72,9 +79,18 @@ impl CacheStore {
         {
             PathBuf::from(override_dir)
         } else {
-            let base = directories::ProjectDirs::from("dev", "space", "space-scanner")
+            let base = directories::ProjectDirs::from("com", "themoretheless", "SpaceScanner")
                 .ok_or(CacheError::NoDir)?;
-            base.cache_dir().join("trees")
+            let unified = base.cache_dir().join("trees");
+            if let Some(legacy_base) =
+                directories::ProjectDirs::from("dev", "space", "space-scanner")
+            {
+                let legacy = legacy_base.cache_dir().join("trees");
+                if !unified.exists() && legacy.is_dir() {
+                    migrate_legacy_cache_dir(&legacy, &unified);
+                }
+            }
+            unified
         };
         Self::with_dir(dir)
     }
@@ -104,8 +120,7 @@ impl CacheStore {
 
     pub fn peek_meta(&self, root: &Path) -> Option<CacheMeta> {
         let (meta_path, _) = self.paths(root);
-        let bytes = fs::read(meta_path).ok()?;
-        bincode::deserialize(&bytes).ok()
+        read_meta_bounded(&meta_path).ok()
     }
 
     /// Load cache even if stale; sets `stale` when root mtime advanced or `offline` when unreachable.
@@ -120,18 +135,13 @@ impl CacheStore {
             return Err(CacheError::Miss);
         }
 
-        let mut meta: CacheMeta =
-            match fs::read(&meta_path)
-                .map_err(CacheError::Io)
-                .and_then(|bytes| {
-                    bincode::deserialize(&bytes).map_err(|e| CacheError::Decode(e.to_string()))
-                }) {
-                Ok(meta) => meta,
-                Err(err) => {
-                    let _ = self.invalidate(root);
-                    return Err(err);
-                }
-            };
+        let mut meta: CacheMeta = match read_meta_bounded(&meta_path) {
+            Ok(meta) => meta,
+            Err(err) => {
+                let _ = self.invalidate(root);
+                return Err(err);
+            }
+        };
 
         let now = now_unix();
         if ttl_days > 0 && now.saturating_sub(meta.scanned_at_unix) > u64::from(ttl_days) * 86_400 {
@@ -144,12 +154,33 @@ impl CacheStore {
             false
         } else {
             let current_mtime = path_mtime_secs(root).unwrap_or(0);
-            current_mtime > meta.root_mtime_secs.saturating_add(1)
+            current_mtime > meta.root_mtime_secs
         };
 
         let tree = match read_and_validate_tree(&bin_path, &meta.checksum, meta.payload_bytes) {
             Ok(tree) => tree,
             Err(err) => {
+                // Re-read `.meta` once in case a concurrent `save()` replaced
+                // `.bin` first and `.meta` right after we read `.meta`.
+                if let Ok(newer_meta) = read_meta_bounded(&meta_path) {
+                    if newer_meta.checksum != meta.checksum
+                        || newer_meta.payload_bytes != meta.payload_bytes
+                    {
+                        if let Ok(tree) = read_and_validate_tree(
+                            &bin_path,
+                            &newer_meta.checksum,
+                            newer_meta.payload_bytes,
+                        ) {
+                            meta = newer_meta;
+                            return Ok(CacheLoad {
+                                meta,
+                                tree,
+                                stale,
+                                offline,
+                            });
+                        }
+                    }
+                }
                 let _ = self.invalidate(root);
                 return Err(err);
             }
@@ -180,10 +211,10 @@ impl CacheStore {
         let root = Path::new(&tree.root_path);
         let (meta_path, bin_path) = self.paths(root);
 
-        let tmp_bin = bin_path.with_extension("bin.tmp");
+        let tmp_bin = unique_tmp_path(&bin_path, "bin");
         let mut tmp_guard = TmpFileGuard::new(&tmp_bin);
         let (checksum, payload_bytes) = {
-            let f = fs::File::create(&tmp_bin)?;
+            let f = open_private_tmp(&tmp_bin)?;
             let mut hw = HashingWriter::new(f);
             hw.write_all(CACHE_MAGIC)?;
             hw.write_all(&CACHE_VERSION.to_le_bytes())?;
@@ -238,10 +269,8 @@ impl CacheStore {
             if path.extension().and_then(|e| e.to_str()) != Some("meta") {
                 continue;
             }
-            if let Ok(bytes) = fs::read(&path) {
-                if let Ok(meta) = bincode::deserialize::<CacheMeta>(&bytes) {
-                    out.push(meta);
-                }
+            if let Ok(meta) = read_meta_bounded(&path) {
+                out.push(meta);
             }
         }
         out.sort_by_key(|meta| std::cmp::Reverse(meta.scanned_at_unix));
@@ -276,9 +305,8 @@ impl CacheStore {
             if path.extension().and_then(|e| e.to_str()) != Some("meta") {
                 continue;
             }
-            let expired = fs::read(&path)
+            let expired = read_meta_bounded(&path)
                 .ok()
-                .and_then(|b| bincode::deserialize::<CacheMeta>(&b).ok())
                 .is_none_or(|m| m.scanned_at_unix < cutoff);
             if expired {
                 remove_cache_pair(&path);
@@ -366,9 +394,8 @@ fn collect_cache_entries(dir: &Path) -> Result<Vec<CacheEntryRecord>, CacheError
             continue;
         }
         let bin_path = path.with_extension("bin");
-        let stamp = fs::read(&path)
+        let stamp = read_meta_bounded(&path)
             .ok()
-            .and_then(|b| bincode::deserialize::<CacheMeta>(&b).ok())
             .map_or(0, |m| m.last_accessed_unix.max(m.scanned_at_unix));
         let meta_len = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         let bin_len = fs::metadata(&bin_path).map(|m| m.len()).unwrap_or(0);
@@ -443,35 +470,23 @@ impl<W: Write> Write for HashingWriter<W> {
     }
 }
 
-struct HashingReader<R> {
-    inner: R,
-    hasher: blake3::Hasher,
-    bytes: u64,
-}
-
-impl<R: Read> HashingReader<R> {
-    fn new(inner: R) -> Self {
-        Self {
-            inner,
-            hasher: blake3::Hasher::new(),
-            bytes: 0,
-        }
+fn read_meta_bounded(meta_path: &Path) -> Result<CacheMeta, CacheError> {
+    let f = fs::File::open(meta_path)?;
+    let len = f.metadata()?.len();
+    if len > MAX_META_BYTES {
+        return Err(CacheError::Decode("meta exceeds size limit".into()));
     }
-
-    fn finish(self) -> ([u8; 32], u64) {
-        (*self.hasher.finalize().as_bytes(), self.bytes)
+    let mut bytes = Vec::with_capacity(len as usize);
+    f.take(MAX_META_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_META_BYTES {
+        return Err(CacheError::Decode("meta exceeds size limit".into()));
     }
-}
-
-impl<R: Read> Read for HashingReader<R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let read = self.inner.read(buf)?;
-        if read > 0 {
-            self.hasher.update(&buf[..read]);
-            self.bytes = self.bytes.saturating_add(read as u64);
-        }
-        Ok(read)
-    }
+    bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .allow_trailing_bytes()
+        .with_limit(MAX_META_BYTES)
+        .deserialize(&bytes)
+        .map_err(|e| CacheError::Decode(e.to_string()))
 }
 
 fn read_and_validate_tree(
@@ -479,39 +494,113 @@ fn read_and_validate_tree(
     expected_checksum: &[u8; 32],
     expected_bytes: u64,
 ) -> Result<SpaceTree, CacheError> {
-    let file = fs::File::open(bin_path)?;
-    let mut hr = HashingReader::new(file);
-    let mut magic = [0u8; 8];
-    hr.read_exact(&mut magic)?;
-    if &magic != CACHE_MAGIC {
+    if !(12..=MAX_COMPRESSED_BYTES).contains(&expected_bytes) {
+        return Err(CacheError::Decode("invalid payload length".into()));
+    }
+    let mut file = fs::File::open(bin_path)?;
+    let actual_len = file.metadata()?.len();
+    if actual_len != expected_bytes {
+        return Err(CacheError::Decode("payload length mismatch".into()));
+    }
+
+    // Verify header + BLAKE3 digest BEFORE handing bytes to zstd / bincode so
+    // corrupted or crafted length prefixes can never trigger huge allocations.
+    let mut header = [0u8; 12];
+    file.read_exact(&mut header)?;
+    if &header[..8] != CACHE_MAGIC {
         return Err(CacheError::Decode("bad magic".into()));
     }
-    let mut ver = [0u8; 4];
-    hr.read_exact(&mut ver)?;
-    if u32::from_le_bytes(ver) != CACHE_VERSION {
+    let ver = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
+    if ver != CACHE_VERSION {
         return Err(CacheError::Decode("version mismatch".into()));
     }
-    let tree: SpaceTree = {
-        let mut decoder = zstd::stream::read::Decoder::new(&mut hr)
-            .map_err(|e| CacheError::Decode(e.to_string()))?;
-        bincode::deserialize_from(&mut decoder).map_err(|e| CacheError::Decode(e.to_string()))?
-    };
-    std::io::copy(&mut hr, &mut std::io::sink())?;
-    let (actual_checksum, actual_bytes) = hr.finish();
-    if actual_bytes != expected_bytes || &actual_checksum != expected_checksum {
+
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&header);
+    let mut hashed_bytes = 12u64;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hashed_bytes = hashed_bytes.saturating_add(n as u64);
+        if hashed_bytes > expected_bytes {
+            return Err(CacheError::Decode("payload length mismatch".into()));
+        }
+        hasher.update(&buf[..n]);
+    }
+    if hashed_bytes != expected_bytes || hasher.finalize().as_bytes() != expected_checksum {
         return Err(CacheError::Decode("checksum mismatch".into()));
     }
+
+    file.seek(SeekFrom::Start(12))?;
+    let tree: SpaceTree = {
+        let decoder = zstd::stream::read::Decoder::new(file)
+            .map_err(|e| CacheError::Decode(e.to_string()))?;
+        let mut bounded = decoder.take(MAX_DECOMPRESSED_BYTES);
+        bincode::DefaultOptions::new()
+            .with_fixint_encoding()
+            .allow_trailing_bytes()
+            .with_limit(MAX_DECOMPRESSED_BYTES)
+            .deserialize_from(&mut bounded)
+            .map_err(|e| CacheError::Decode(e.to_string()))?
+    };
     tree.validate()
         .map_err(|msg| CacheError::Decode(msg.into()))?;
     Ok(tree)
 }
 
+fn unique_tmp_path(target: &Path, kind: &str) -> PathBuf {
+    let seq = CACHE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let stem = target
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("cache");
+    target.with_file_name(format!("{stem}.{kind}.{}.{seq}.tmp", std::process::id()))
+}
+
+fn open_private_tmp(path: &Path) -> std::io::Result<fs::File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
+}
+
+fn migrate_legacy_cache_dir(legacy: &Path, unified: &Path) {
+    if let Some(parent) = unified.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if fs::rename(legacy, unified).is_ok() {
+        return;
+    }
+    if fs::create_dir_all(unified).is_err() {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(legacy) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let src = entry.path();
+        if let Some(name) = src.file_name() {
+            let dst = unified.join(name);
+            if !dst.exists() {
+                let _ = fs::copy(&src, &dst);
+            }
+        }
+    }
+}
+
 fn write_meta_atomic(meta_path: &Path, meta: &CacheMeta) -> Result<(), CacheError> {
     let bytes = bincode::serialize(meta).map_err(|e| CacheError::Encode(e.to_string()))?;
-    let tmp = meta_path.with_extension("meta.tmp");
+    let tmp = unique_tmp_path(meta_path, "meta");
     let mut tmp_guard = TmpFileGuard::new(&tmp);
     {
-        let mut f = fs::File::create(&tmp)?;
+        let mut f = open_private_tmp(&tmp)?;
         f.write_all(&bytes)?;
         f.sync_all()?;
     }
@@ -583,6 +672,8 @@ mod tests {
             hardlink_candidates: 0,
             hardlinks_deduped: 0,
             skipped_roots: Vec::new(),
+            raw_root_bytes: None,
+            raw_names: std::collections::HashMap::new(),
         }
     }
 

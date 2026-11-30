@@ -74,7 +74,7 @@ rules:
   - "$HOME/dump.rdb"
   - "$HOME/appendonly.aof"
   - "$HOME/Library/Application Support/redis"
-  delete_mode: path
+  delete_mode: contents
   max_depth: 4
   include_globs:
   - "**/dump.rdb"

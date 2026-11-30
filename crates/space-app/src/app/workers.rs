@@ -119,6 +119,7 @@ impl SpaceApp {
                     self.delete_method = space_clean::DeleteMethod::Trash;
                     self.delete_source = DeleteSource::Basket;
                     let n = outcome.deleted_paths.len();
+                    self.last_delete_errors = outcome.errors.clone();
                     self.status = match (method, outcome.errors.is_empty()) {
                         (space_clean::DeleteMethod::Permanent, true) => crate::tr!(
                             "Deleted {} permanently · freed {}",
@@ -184,6 +185,7 @@ impl SpaceApp {
                     let method = self.delete_method;
                     self.delete_method = space_clean::DeleteMethod::Trash;
                     self.delete_source = DeleteSource::Basket;
+                    self.last_delete_errors = vec![e.clone()];
                     self.status = match method {
                         space_clean::DeleteMethod::Permanent => {
                             crate::tr!("Delete failed: {}", e)
@@ -192,21 +194,23 @@ impl SpaceApp {
                     };
                 }
                 BgMsg::TmCleanDone(report) => {
-                    self.busy = false;
+                    self.tm_cleaning = false;
                     self.confirm_tm_clean = false;
                     if report.deleted == 0 && report.errors.is_empty() {
-                        self.status = format!(
+                        self.status = crate::tr!(
                             "Snapshots: nothing to remove ({}/{} kept)",
-                            report.kept, report.before
+                            report.kept,
+                            report.before
                         );
                     } else if report.errors.is_empty() {
-                        self.status = format!(
+                        self.status = crate::tr!(
                             "Removed {} snapshot(s), kept {} · reclaiming APFS space…",
-                            report.deleted, report.kept
+                            report.deleted,
+                            report.kept
                         );
                         self.show_tm_panel = false;
                     } else {
-                        self.status = format!(
+                        self.status = crate::tr!(
                             "Snapshot cleanup: deleted {} of {}, {} error(s)",
                             report.deleted,
                             report.before,
@@ -219,31 +223,46 @@ impl SpaceApp {
                 BgMsg::RuleManagerLoaded(result) => {
                     self.rule_mgr_loading = false;
                     match result {
-                        Ok(manager) => {
+                        Ok((manager, present)) => {
+                            self.rules.set_present(Arc::clone(&manager.pack), present);
                             self.rule_mgr = Some(manager);
                             self.rules.error = None;
                         }
                         Err(error) => self.rules.error = Some(error),
                     }
                 }
-                BgMsg::JunkScanProgress(progress) => {
-                    if self.junk.loading {
+                BgMsg::JunkScanProgress { gen, progress } => {
+                    if self.junk.loading && gen == self.junk_scan_gen {
                         self.junk.progress = progress;
                     }
                 }
-                BgMsg::JunkScanDone(Ok(report)) => {
-                    self.junk.set_report(report);
-                    self.status = crate::tr!(
-                        "Junk · {} · {} items",
-                        crate::i18n::bytes(self.junk.report().map(|r| r.total_bytes).unwrap_or(0)),
-                        self.junk.report().map(|r| r.findings.len()).unwrap_or(0)
-                    );
+                BgMsg::JunkScanDone {
+                    gen,
+                    result: Ok(report),
+                } => {
+                    if gen == self.junk_scan_gen {
+                        self.junk_scan_cancel = None;
+                        self.junk.set_report(report);
+                        self.status = crate::tr!(
+                            "Junk · {} · {} items",
+                            crate::i18n::bytes(
+                                self.junk.report().map(|r| r.total_bytes).unwrap_or(0)
+                            ),
+                            self.junk.report().map(|r| r.findings.len()).unwrap_or(0)
+                        );
+                    }
                 }
-                BgMsg::JunkScanDone(Err(e)) => {
-                    self.junk.loading = false;
-                    self.junk.scan_started = None;
-                    self.junk.error = Some(e.clone());
-                    self.status = crate::tr!("Junk scan failed: {}", e);
+                BgMsg::JunkScanDone {
+                    gen,
+                    result: Err(e),
+                } => {
+                    if gen == self.junk_scan_gen {
+                        self.junk_scan_cancel = None;
+                        self.junk.loading = false;
+                        self.junk.scan_started = None;
+                        self.junk.error = Some(e.clone());
+                        self.status = crate::tr!("Junk scan failed: {}", e);
+                    }
                 }
                 BgMsg::Largest { request, data } => {
                     self.largest.complete_data(request, data);
@@ -255,6 +274,7 @@ impl SpaceApp {
         }
         if self.volumes_loading
             || self.tm_loading
+            || self.tm_cleaning
             || self.busy
             || self.scan.is_some()
             || self.junk.loading
@@ -340,22 +360,25 @@ impl SpaceApp {
     }
 
     pub(super) fn incremental_rescan_focus(&mut self) {
+        self.incremental_rescan_dir(self.focus);
+    }
+
+    pub(super) fn incremental_rescan_dir(&mut self, target_id: NodeId) {
         let Some(tree) = self.tree.clone() else {
             return;
         };
         if self.busy {
             return;
         }
-        let focus = self.focus;
-        let focus_name = tree
-            .try_node(focus)
+        let target_name = tree
+            .try_node(target_id)
             .map(|n| n.name.clone())
             .unwrap_or_default();
         self.busy = true;
-        self.status = crate::tr!("Incremental rescan of {}…", focus_name);
+        self.status = crate::tr!("Incremental rescan of {}…", target_name);
         let saved = capture_rescan_paths(
             &tree,
-            focus,
+            self.focus,
             self.selected,
             &self.expanded,
             &self.review,
@@ -365,7 +388,7 @@ impl SpaceApp {
         let opts = self.settings.scan_options();
         let tx = self.bg_tx.clone();
         let _ = spawn_bg("space-rescan", move || {
-            let result = rescan_subtree_with_options(tree.as_ref(), focus, opts)
+            let result = rescan_subtree_with_options(tree.as_ref(), target_id, opts)
                 .map(|t| (Arc::new(t), saved));
             let _ = tx.send(BgMsg::RescanDone(result));
         });
@@ -467,10 +490,10 @@ impl SpaceApp {
     }
 
     pub(super) fn apply_tm_clean(&mut self) {
-        if self.busy {
+        if self.tm_cleaning {
             return;
         }
-        self.busy = true;
+        self.tm_cleaning = true;
         self.status = crate::i18n::t("Deleting old Time Machine snapshots…").into();
         let tx = self.bg_tx.clone();
         let keep = if self.tm_snapshots.iter().filter(|s| s.is_tm()).count() > 1 {
@@ -489,10 +512,21 @@ impl SpaceApp {
             return;
         }
         self.rule_mgr_loading = true;
+        let flags = self.settings.flags.clone();
         let tx = self.bg_tx.clone();
         if let Err(error) = spawn_bg("space-rule-load", move || {
-            let result =
-                space_clean::RuleManager::load_default().map_err(|error| error.to_string());
+            let result = space_clean::RuleManager::load_default()
+                .map(|mut mgr| {
+                    flags.apply_to_rule_prefs(&mut mgr.prefs, &mgr.pack);
+                    let present = space_clean::rules_present_on_disk(
+                        mgr.index()
+                            .host_positions()
+                            .iter()
+                            .map(|&pos| &mgr.pack.rules[pos]),
+                    );
+                    (mgr, present)
+                })
+                .map_err(|error| error.to_string());
             let _ = tx.send(BgMsg::RuleManagerLoaded(result));
         }) {
             self.rule_mgr_loading = false;
@@ -509,6 +543,14 @@ impl SpaceApp {
     }
 
     pub(super) fn start_junk_scan(&mut self) {
+        if let Some(prev_cancel) = self.junk_scan_cancel.take() {
+            prev_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.junk_scan_gen = self.junk_scan_gen.wrapping_add(1);
+        let gen = self.junk_scan_gen;
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.junk_scan_cancel = Some(Arc::clone(&cancel));
+
         self.junk.loading = true;
         self.junk.error = None;
         self.junk.progress = space_clean::JunkScanProgress::default();
@@ -521,6 +563,7 @@ impl SpaceApp {
         let flags = self.settings.flags.clone();
         let tx = self.bg_tx.clone();
         let _ = spawn_bg("space-junk-scan", move || {
+            let cancel_check = Arc::clone(&cancel);
             let result = (|| {
                 let pack =
                     space_clean::RulePack::load_many_shared(&space_clean::default_rules_dirs())?;
@@ -532,15 +575,18 @@ impl SpaceApp {
                     include_disabled: false,
                     min_age_override: None,
                     prefs_min_age: mgr.prefs.min_age.clone(),
+                    cancel: Some(cancel),
                 };
                 let rules = mgr.scan_rules(&[]);
                 let progress_tx = tx.clone();
                 space_clean::scan_rules_with_progress(rules, &opts, move |progress| {
-                    let _ = progress_tx.send(BgMsg::JunkScanProgress(progress));
+                    let _ = progress_tx.send(BgMsg::JunkScanProgress { gen, progress });
                 })
             })()
             .map_err(|e| e.to_string());
-            let _ = tx.send(BgMsg::JunkScanDone(result));
+            if !cancel_check.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = tx.send(BgMsg::JunkScanDone { gen, result });
+            }
         });
     }
 
@@ -609,43 +655,26 @@ fn run_delete_batch(
             let _ = tx.send(BgMsg::DeleteProgress(progress.clone()));
             continue;
         }
-        match method {
-            space_clean::DeleteMethod::Trash => {
-                if std::fs::symlink_metadata(&item.path).is_err() {
-                    deleted_paths.push(item.path);
-                    progress.items_done += 1;
-                    let _ = tx.send(BgMsg::DeleteProgress(progress.clone()));
-                    continue;
-                }
+        let (rule_root, min_age_days) = item
+            .junk_guard
+            .as_ref()
+            .map(|(root, age)| (root.as_deref(), *age))
+            .unwrap_or((None, 0));
+        match space_clean::revalidate_path(&item.path, item.is_dir, rule_root, min_age_days, false)
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                deleted_paths.push(item.path);
+                progress.items_done += 1;
+                let _ = tx.send(BgMsg::DeleteProgress(progress.clone()));
+                continue;
             }
-            space_clean::DeleteMethod::Permanent => {
-                let (rule_root, min_age_days) = item
-                    .junk_guard
-                    .as_ref()
-                    .map(|(root, age)| (root.as_deref(), *age))
-                    .unwrap_or((None, 0));
-                match space_clean::revalidate_path(
-                    &item.path,
-                    item.is_dir,
-                    rule_root,
-                    min_age_days,
-                    false,
-                ) {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        deleted_paths.push(item.path);
-                        progress.items_done += 1;
-                        let _ = tx.send(BgMsg::DeleteProgress(progress.clone()));
-                        continue;
-                    }
-                    Err(reason) => {
-                        errors.push(format!("{}: {reason}", item.path.display()));
-                        progress.items_done += 1;
-                        progress.error_count = errors.len();
-                        let _ = tx.send(BgMsg::DeleteProgress(progress.clone()));
-                        continue;
-                    }
-                }
+            Err(reason) => {
+                errors.push(format!("{}: {reason}", item.path.display()));
+                progress.items_done += 1;
+                progress.error_count = errors.len();
+                let _ = tx.send(BgMsg::DeleteProgress(progress.clone()));
+                continue;
             }
         }
         candidates.push(item);
@@ -712,10 +741,12 @@ fn run_delete_batch(
             );
             for (item, outcome) in candidates.into_iter().zip(outcomes) {
                 match outcome {
-                    Ok(_) => {
+                    Ok(stats) => {
                         deleted_paths.push(item.path);
-                        processed_bytes = processed_bytes.saturating_add(item.bytes);
-                        freed_bytes = freed_bytes.saturating_add(item.bytes);
+                        if !stats.already_gone {
+                            processed_bytes = processed_bytes.saturating_add(item.bytes);
+                            freed_bytes = freed_bytes.saturating_add(item.bytes);
+                        }
                     }
                     Err(e) => errors.push(format!("{}: {e}", item.path.display())),
                 }
@@ -831,5 +862,46 @@ mod permanent_delete_tests {
         assert!(item.is_dir);
         assert_eq!(item.bytes, 128);
         assert_eq!(item.junk_guard, Some((Some(PathBuf::from("/tmp")), 7)));
+    }
+
+    #[test]
+    fn run_delete_batch_trash_revalidates_age_and_symlink_swap() {
+        let dir = TestDir::new("trash-revalidate");
+        let fresh_file = dir.path().join("modified.bin");
+        fs::write(&fresh_file, b"updated").unwrap();
+
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let err = run_delete_batch(
+            vec![BasketItem {
+                path: fresh_file.clone(),
+                bytes: 7,
+                is_dir: false,
+                junk_guard: Some((Some(dir.path().to_path_buf()), 3)),
+            }],
+            space_clean::DeleteMethod::Trash,
+            &tx,
+        )
+        .unwrap_err();
+        assert!(err.contains("modified"), "unexpected: {err}");
+        assert!(fresh_file.exists(), "fresh file must not be trashed");
+
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("swapped-link");
+            std::os::unix::fs::symlink(&fresh_file, &link).unwrap();
+            let swap_err = run_delete_batch(
+                vec![BasketItem {
+                    path: link.clone(),
+                    bytes: 7,
+                    is_dir: false,
+                    junk_guard: None,
+                }],
+                space_clean::DeleteMethod::Trash,
+                &tx,
+            )
+            .unwrap_err();
+            assert!(swap_err.contains("symlink"), "unexpected: {swap_err}");
+            assert!(link.symlink_metadata().is_ok());
+        }
     }
 }

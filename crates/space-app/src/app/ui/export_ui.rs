@@ -56,7 +56,7 @@ impl SpaceApp {
             let mut csv = String::from("extension,file_count,total_bytes\n");
             for (ext, bytes, count) in &self.largest.data().types {
                 let label = if ext.is_empty() { "(none)" } else { ext };
-                csv.push_str(&format!("{label},{count},{bytes}\n"));
+                csv.push_str(&format!("{},{count},{bytes}\n", export::csv_escape(label)));
             }
             self.save_text_export("file-types.csv", csv);
         } else {
@@ -115,12 +115,7 @@ impl SpaceApp {
         let mut out = String::from("bytes,path\n");
         for item in items {
             let s = item.path.to_string_lossy();
-            let escaped = if s.contains([',', '"', '\n', '\r']) {
-                format!("\"{}\"", s.replace('"', "\"\""))
-            } else {
-                s.into_owned()
-            };
-            out.push_str(&format!("{},{}\n", item.bytes, escaped));
+            out.push_str(&format!("{},{}\n", item.bytes, export::csv_escape(&s)));
         }
         self.save_text_export("trash-basket.csv", out);
     }
@@ -171,7 +166,12 @@ impl SpaceApp {
             .filter(|p| p.exists())
             .or_else(|| {
                 let tree = self.tree.as_ref()?;
-                let path = std::env::temp_dir().join("space-scanner-report.svg");
+                let share_dir =
+                    directories::ProjectDirs::from("com", "themoretheless", "SpaceScanner")
+                        .map(|d| d.cache_dir().join("share"))
+                        .unwrap_or_else(|| std::env::temp_dir().join("space-scanner-share"));
+                let path =
+                    share_dir.join(format!("space-scanner-report-{}.svg", std::process::id()));
                 let svg = export::sunburst_svg(
                     tree,
                     self.focus,
@@ -179,7 +179,7 @@ impl SpaceApp {
                     self.settings.sunburst_rings,
                     1024,
                 );
-                std::fs::write(&path, svg).ok()?;
+                space_clean::write_atomic(&path, svg.as_bytes()).ok()?;
                 Some(path)
             });
         let Some(path) = target else {
@@ -187,9 +187,56 @@ impl SpaceApp {
                 crate::i18n::t("Nothing to share yet — export or scan a folder first.").into();
             return;
         };
-        if !show_macos_share_sheet(&path) {
+        if !self.present_share_sheet(&path) {
             self.status = crate::tr!("Share sheet unavailable — saved at {}", path.display());
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn present_share_sheet(&mut self, path: &Path) -> bool {
+        use objc2::rc::Retained;
+        use objc2::runtime::AnyObject;
+        use objc2::{AnyThread, MainThreadMarker};
+        use objc2_app_kit::{NSApplication, NSSharingServicePicker};
+        use objc2_foundation::{NSArray, NSPoint, NSRect, NSRectEdge, NSSize, NSString, NSURL};
+
+        let Some(mtm) = MainThreadMarker::new() else {
+            return false;
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        let Some(window) = app.keyWindow().or_else(|| app.mainWindow()) else {
+            return false;
+        };
+        let Some(view) = window.contentView() else {
+            return false;
+        };
+        let path_str = NSString::from_str(&path.to_string_lossy());
+        let url = NSURL::fileURLWithPath(&path_str);
+        let obj: Retained<AnyObject> = Retained::into_super(Retained::into_super(url));
+        let items = NSArray::from_retained_slice(&[obj]);
+        let picker = unsafe {
+            NSSharingServicePicker::initWithItems(NSSharingServicePicker::alloc(), &items)
+        };
+        let bounds = view.bounds();
+        let y = if view.isFlipped() {
+            bounds.origin.y + 40.0
+        } else {
+            bounds.origin.y + bounds.size.height - 40.0
+        };
+        let anchor = NSRect::new(
+            NSPoint::new(bounds.origin.x + bounds.size.width * 0.5 - 12.0, y),
+            NSSize::new(24.0, 24.0),
+        );
+        picker.showRelativeToRect_ofView_preferredEdge(anchor, &view, NSRectEdge::MinY);
+        let retained_any: Retained<AnyObject> = Retained::into_super(Retained::into_super(picker));
+        self.active_share_picker = Some(retained_any);
+        true
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[allow(dead_code)]
+    fn present_share_sheet(&mut self, _path: &Path) -> bool {
+        false
     }
 }
 
@@ -203,46 +250,4 @@ fn write_png(path: &Path, image: &egui::ColorImage) -> Result<(), String> {
     writer
         .write_image_data(image.as_raw())
         .map_err(|e| e.to_string())
-}
-
-#[cfg(target_os = "macos")]
-fn show_macos_share_sheet(path: &Path) -> bool {
-    use objc2::rc::Retained;
-    use objc2::runtime::AnyObject;
-    use objc2::{AnyThread, MainThreadMarker};
-    use objc2_app_kit::{NSApplication, NSSharingServicePicker};
-    use objc2_foundation::{NSArray, NSPoint, NSRect, NSRectEdge, NSSize, NSString, NSURL};
-
-    let Some(mtm) = MainThreadMarker::new() else {
-        return false;
-    };
-    let app = NSApplication::sharedApplication(mtm);
-    let Some(window) = app.keyWindow().or_else(|| app.mainWindow()) else {
-        return false;
-    };
-    let Some(view) = window.contentView() else {
-        return false;
-    };
-    let path_str = NSString::from_str(&path.to_string_lossy());
-    let url = NSURL::fileURLWithPath(&path_str);
-    let obj: Retained<AnyObject> = Retained::into_super(Retained::into_super(url));
-    let items = NSArray::from_retained_slice(&[obj]);
-    let picker =
-        unsafe { NSSharingServicePicker::initWithItems(NSSharingServicePicker::alloc(), &items) };
-    let bounds = view.bounds();
-    let anchor = NSRect::new(
-        NSPoint::new(
-            bounds.origin.x + bounds.size.width * 0.5 - 12.0,
-            bounds.origin.y + bounds.size.height - 40.0,
-        ),
-        NSSize::new(24.0, 24.0),
-    );
-    picker.showRelativeToRect_ofView_preferredEdge(anchor, &view, NSRectEdge::MinY);
-    true
-}
-
-#[cfg(not(target_os = "macos"))]
-#[allow(dead_code)]
-fn show_macos_share_sheet(_path: &Path) -> bool {
-    false
 }

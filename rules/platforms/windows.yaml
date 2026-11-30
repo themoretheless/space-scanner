@@ -154,14 +154,14 @@ rules:
   report_only: true
 - id: win-font-cache
   name: Font cache
-  description: Windows FontCache service files.
+  description: Windows FontCache service files; installed user fonts are preserved.
   category: caches
   platform: windows
   risk: low
   default_enabled: false
   min_age_days: 30
   paths:
-  - "%LOCALAPPDATA%/Microsoft/Windows/Fonts"
+  - "%LOCALAPPDATA%/FontCache"
   - "%WINDIR%/ServiceProfiles/LocalService/AppData/Local/FontCache"
   delete_mode: contents
   max_depth: 6
@@ -247,7 +247,7 @@ rules:
   max_depth: 8
 - id: win-browser-firefox
   name: Browser cache firefox
-  description: Windows browser cache paths for firefox.
+  description: Windows browser cache paths for firefox; roaming profiles in %APPDATA% are preserved.
   category: browser-cache
   platform: windows
   risk: low
@@ -256,6 +256,13 @@ rules:
   paths:
   - "%LOCALAPPDATA%/Mozilla/Firefox/Profiles"
   - "%APPDATA%/Mozilla/Firefox/Crash Reports"
+  include_globs:
+  - "**/cache2/**"
+  - "**/startupCache/**"
+  - "**/thumbnails/**"
+  - "**/jumpListCache/**"
+  - "**/*.dmp"
+  - "**/*.extra"
   delete_mode: contents
   max_depth: 8
 - id: win-browser-opera
@@ -352,14 +359,14 @@ rules:
   max_depth: 6
 - id: win-app-zoom
   name: zoom app caches
-  description: Windows app caches for zoom.
+  description: Windows Zoom webview cache; user settings and zoomus.db are preserved.
   category: app-cache
   platform: windows
   risk: low
   default_enabled: false
   min_age_days: 7
   paths:
-  - "%APPDATA%/Zoom/data"
+  - "%APPDATA%/Zoom/data/WebviewCache"
   delete_mode: contents
   max_depth: 6
 - id: win-app-logs-zoom
@@ -553,14 +560,16 @@ rules:
   max_depth: 6
 - id: win-app-docker
   name: docker app caches
-  description: Windows app caches for docker.
+  description: Windows Docker Desktop Electron caches; settings and contexts are preserved.
   category: dev
   platform: windows
   risk: low
   default_enabled: false
   min_age_days: 7
   paths:
-  - "%APPDATA%/Docker Desktop"
+  - "%APPDATA%/Docker Desktop/Cache"
+  - "%APPDATA%/Docker Desktop/Code Cache"
+  - "%APPDATA%/Docker Desktop/GPUCache"
   delete_mode: contents
   max_depth: 6
 - id: win-app-logs-docker
@@ -614,27 +623,28 @@ rules:
   max_depth: 6
 - id: win-app-adobe-cc
   name: adobe-cc app caches
-  description: Windows app caches for adobe-cc.
+  description: Windows Adobe Creative Cloud OOBE cache; Photoshop AutoRecover files are preserved.
   category: app-cache
   platform: windows
   risk: low
   default_enabled: false
   min_age_days: 7
   paths:
-  - "%LOCALAPPDATA%/Adobe/OOBE"
-  - "%APPDATA%/Adobe/Adobe Photoshop 2024/AutoRecover"
+  - "%LOCALAPPDATA%/Adobe/OOBE/opm.db-wal"
+  - "%LOCALAPPDATA%/Adobe/Creative Cloud Libraries/LIBS/cache"
   delete_mode: contents
   max_depth: 6
 - id: win-app-telegram
-  name: telegram app caches
-  description: Windows app caches for telegram.
+  name: telegram media cache
+  description: Windows Telegram Desktop media cache; tdata session keys are preserved.
   category: app-cache
   platform: windows
-  risk: low
+  risk: medium
   default_enabled: false
-  min_age_days: 7
+  min_age_days: 14
   paths:
-  - "%APPDATA%/Telegram Desktop/tdata/user_data"
+  - "%APPDATA%/Telegram Desktop/tdata/user_data/cache"
+  - "%APPDATA%/Telegram Desktop/tdata/user_data/media_cache"
   delete_mode: contents
   max_depth: 6
 - id: win-app-logs-telegram
@@ -817,14 +827,14 @@ rules:
   max_depth: 8
 - id: win-pkg-chocolatey
   name: chocolatey package cache
-  description: Windows package/tooling cache for chocolatey.
+  description: Windows Chocolatey download temp and logs; installed packages in chocolatey/lib are preserved.
   category: package-cache
   platform: windows
   risk: low
   default_enabled: false
   min_age_days: 14
   paths:
-  - "%PROGRAMDATA%/chocolatey/lib"
+  - "%TEMP%/chocolatey"
   - "%PROGRAMDATA%/chocolatey/logs"
   delete_mode: contents
   max_depth: 8
@@ -842,14 +852,14 @@ rules:
   max_depth: 8
 - id: win-pkg-winget
   name: winget package cache
-  description: Windows package/tooling cache for winget.
+  description: Windows WinGet installer download cache; installed portable packages in WinGet/Packages are preserved.
   category: package-cache
   platform: windows
   risk: low
   default_enabled: false
   min_age_days: 14
   paths:
-  - "%LOCALAPPDATA%/Microsoft/WinGet/Packages"
+  - "%LOCALAPPDATA%/Temp/WinGet"
   - "%LOCALAPPDATA%/Microsoft/WinGet/Downloads"
   delete_mode: contents
   max_depth: 8

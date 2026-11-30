@@ -47,6 +47,7 @@ pub(crate) fn basket_total_bytes(items: &[BasketItem]) -> u64 {
         .fold(0_u64, |sum, item| sum.saturating_add(item.bytes))
 }
 
+#[derive(Debug)]
 struct TrashOutcome {
     deleted_paths: Vec<PathBuf>,
     processed_bytes: u64,
@@ -65,7 +66,9 @@ struct RescanSavedPaths {
 }
 
 enum BgMsg {
-    RuleManagerLoaded(Result<space_clean::RuleManager, String>),
+    RuleManagerLoaded(
+        Result<(space_clean::RuleManager, std::collections::HashSet<String>), String>,
+    ),
     Volumes(Vec<VolumeInfo>),
     Snapshots(Vec<LocalSnapshot>),
     DownloadsDone(Vec<DownloadItem>),
@@ -80,8 +83,14 @@ enum BgMsg {
     DeleteProgress(space_clean::CleanProgress),
     DeleteDone(Result<TrashOutcome, String>),
     TmCleanDone(CleanReport),
-    JunkScanProgress(space_clean::JunkScanProgress),
-    JunkScanDone(Result<space_clean::ScanReport, String>),
+    JunkScanProgress {
+        gen: u64,
+        progress: space_clean::JunkScanProgress,
+    },
+    JunkScanDone {
+        gen: u64,
+        result: Result<space_clean::ScanReport, String>,
+    },
     Largest {
         request: LargestRequest,
         data: InsightData,
@@ -134,11 +143,15 @@ pub struct SpaceApp {
     delete_source: DeleteSource,
     delete_progress: Option<space_clean::CleanProgress>,
     delete_started: Option<Instant>,
+    last_delete_errors: Vec<String>,
     show_tm_panel: bool,
     confirm_tm_clean: bool,
     tm_snapshots: Vec<LocalSnapshot>,
     tm_loading: bool,
+    tm_cleaning: bool,
     junk: JunkPanelState,
+    junk_scan_gen: u64,
+    junk_scan_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub(crate) downloads: DownloadsState,
     pub(crate) choosing_target: bool,
     rules: RulesPanelState,
@@ -173,6 +186,9 @@ pub struct SpaceApp {
     tree_scroll: bool,
     compact_map: bool,
     caches: caches::AppCaches,
+    last_window_title: String,
+    #[cfg(target_os = "macos")]
+    active_share_picker: Option<objc2::rc::Retained<objc2::runtime::AnyObject>>,
 }
 
 impl SpaceApp {
@@ -259,11 +275,15 @@ impl SpaceApp {
             delete_source: DeleteSource::Basket,
             delete_progress: None,
             delete_started: None,
+            last_delete_errors: Vec::new(),
             show_tm_panel: false,
             confirm_tm_clean: false,
             tm_snapshots: Vec::new(),
             tm_loading: true,
+            tm_cleaning: false,
             junk: JunkPanelState::default(),
+            junk_scan_gen: 0,
+            junk_scan_cancel: None,
             downloads: DownloadsState::default(),
             choosing_target: false,
             rules: RulesPanelState::default(),
@@ -292,6 +312,9 @@ impl SpaceApp {
             tree_scroll: false,
             compact_map: false,
             caches: caches::AppCaches::default(),
+            last_window_title: String::new(),
+            #[cfg(target_os = "macos")]
+            active_share_picker: None,
         };
         if app.mode == Mode::Clean {
             app.start_quick_clean_scan();
@@ -379,7 +402,7 @@ impl SpaceApp {
                     self.set_view(ViewMode::Cascade);
                 }
                 if key_c && mods.shift {
-                    self.copy_focus_path();
+                    self.copy_focus_path(ctx);
                 }
                 if key_f {
                     self.focus_filter = true;
@@ -602,13 +625,14 @@ impl eframe::App for SpaceApp {
         self.handle_keys(ctx);
         self.persist_settings_from_viewport(ctx);
 
-        if let Some(tree) = &self.tree {
-            let path = tree.path_string(self.focus);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
-                "Space Scanner — {path}"
-            )));
+        let desired_title = if let Some(tree) = &self.tree {
+            format!("Space Scanner — {}", tree.path_string(self.focus))
         } else {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Title("Space Scanner".into()));
+            "Space Scanner".to_string()
+        };
+        if self.last_window_title != desired_title {
+            self.last_window_title.clone_from(&desired_title);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(desired_title));
         }
 
         self.ui(ctx);
@@ -622,18 +646,9 @@ fn folder_arg(args: impl IntoIterator<Item = String>) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Node for an absolute path inside the scanned tree, walking by name.
+/// Node for an absolute path inside the scanned tree, matching raw or NFC names.
 fn find_path(tree: &space_core::SpaceTree, path: &std::path::Path) -> Option<NodeId> {
-    let rel = path.strip_prefix(&tree.root_path).ok()?;
-    let mut id = tree.root;
-    for comp in rel.components() {
-        let name = comp.as_os_str().to_string_lossy();
-        id = *tree
-            .children(id)
-            .iter()
-            .find(|&&c| tree.try_node(c).is_some_and(|n| n.name == name))?;
-    }
-    Some(id)
+    tree.find_path(path)
 }
 
 fn is_live_node(tree: &SpaceTree, id: NodeId) -> bool {
@@ -678,24 +693,12 @@ fn capture_rescan_paths(
     history_fwd: &[NodeId],
 ) -> RescanSavedPaths {
     RescanSavedPaths {
-        focus: PathBuf::from(tree.path_string(focus)),
-        selected: selected.map(|id| PathBuf::from(tree.path_string(id))),
-        expanded: expanded
-            .iter()
-            .map(|&id| PathBuf::from(tree.path_string(id)))
-            .collect(),
-        review: review
-            .iter()
-            .map(|&id| PathBuf::from(tree.path_string(id)))
-            .collect(),
-        history_back: history_back
-            .iter()
-            .map(|&id| PathBuf::from(tree.path_string(id)))
-            .collect(),
-        history_fwd: history_fwd
-            .iter()
-            .map(|&id| PathBuf::from(tree.path_string(id)))
-            .collect(),
+        focus: tree.fs_path(focus),
+        selected: selected.map(|id| tree.fs_path(id)),
+        expanded: expanded.iter().map(|&id| tree.fs_path(id)).collect(),
+        review: review.iter().map(|&id| tree.fs_path(id)).collect(),
+        history_back: history_back.iter().map(|&id| tree.fs_path(id)).collect(),
+        history_fwd: history_fwd.iter().map(|&id| tree.fs_path(id)).collect(),
     }
 }
 
@@ -781,6 +784,8 @@ mod tree_state_tests {
             hardlink_candidates: 0,
             hardlinks_deduped: 0,
             skipped_roots: Vec::new(),
+            raw_root_bytes: None,
+            raw_names: std::collections::HashMap::new(),
         };
 
         assert!(is_live_node(&tree, NodeId(1)));
@@ -986,6 +991,8 @@ mod ui_smoke_tests {
             hardlink_candidates: 0,
             hardlinks_deduped: 0,
             skipped_roots: Vec::new(),
+            raw_root_bytes: None,
+            raw_names: std::collections::HashMap::new(),
         }
     }
 
@@ -1049,11 +1056,15 @@ mod ui_smoke_tests {
                 delete_source: DeleteSource::Basket,
                 delete_progress: None,
                 delete_started: None,
+                last_delete_errors: Vec::new(),
                 show_tm_panel: false,
                 confirm_tm_clean: false,
                 tm_snapshots: Vec::new(),
                 tm_loading: false,
+                tm_cleaning: false,
                 junk: JunkPanelState::default(),
+                junk_scan_gen: 0,
+                junk_scan_cancel: None,
                 downloads: DownloadsState::default(),
                 choosing_target: false,
                 rules: RulesPanelState::default(),
@@ -1082,6 +1093,9 @@ mod ui_smoke_tests {
                 tree_scroll: false,
                 compact_map: false,
                 caches: caches::AppCaches::default(),
+                last_window_title: String::new(),
+                #[cfg(target_os = "macos")]
+                active_share_picker: None,
             }
         }
     }

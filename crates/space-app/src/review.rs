@@ -120,6 +120,8 @@ mod tests {
             hardlink_candidates: 0,
             hardlinks_deduped: 0,
             skipped_roots: Vec::new(),
+            raw_root_bytes: None,
+            raw_names: std::collections::HashMap::new(),
         };
         for queue in [[NodeId(0), NodeId(1)], [NodeId(1), NodeId(0)]] {
             assert_eq!(queue_bytes(&tree, &queue, SizeMode::Apparent), 100);
@@ -192,6 +194,8 @@ mod tests {
             hardlink_candidates: 0,
             hardlinks_deduped: 0,
             skipped_roots: Vec::new(),
+            raw_root_bytes: None,
+            raw_names: std::collections::HashMap::new(),
         };
         let mut queue = vec![NodeId(2), NodeId(3)];
         toggle_in_tree(&tree, &mut queue, NodeId(1));

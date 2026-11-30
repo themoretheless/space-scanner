@@ -21,8 +21,8 @@ pub use manager::{
 };
 pub use protection::{is_protected_by_rule, protected_paths, ProtectionPack, ProtectionRule};
 pub use rules::{
-    enrich_rule_kind, expand_path_template, host_platform_name, yaml_files_under, DeleteMode,
-    JunkKind, Platform, Risk, Rule, RuleIndex, RulePack,
+    enrich_rule_kind, expand_path_template, host_platform_name, write_atomic, yaml_files_under,
+    DeleteMode, JunkKind, Platform, Risk, Rule, RuleIndex, RulePack,
 };
 pub use scan::{
     rules_present_on_disk, scan, scan_rules, scan_rules_with_progress, Finding, JunkScanProgress,

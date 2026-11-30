@@ -97,7 +97,13 @@ pub fn nodes_tsv(tree: &SpaceTree, nodes: &[NodeId], mode: SizeMode) -> String {
         let Some(node) = tree.try_node(id) else {
             continue;
         };
-        let kind = if node.is_dir { "dir" } else { "file" };
+        let kind = if node.is_dir {
+            "dir"
+        } else if node.synthetic {
+            "bucket"
+        } else {
+            "file"
+        };
         let path = if node.synthetic {
             String::new()
         } else {
@@ -325,23 +331,58 @@ fn annular_sector_path(cx: f64, cy: f64, r0: f64, r1: f64, a0: f64, a1: f64) -> 
     )
 }
 
-fn csv_escape(s: &str) -> String {
-    if s.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", s.replace('"', "\"\""))
+/// Escape a field for RFC-4180 CSV while neutralizing spreadsheet formula injection
+/// (`=`, `+`, `-`, `@`, `\t`, `\r` prefixes).
+pub fn csv_escape(s: &str) -> String {
+    let needs_formula_guard = s
+        .chars()
+        .next()
+        .is_some_and(|c| matches!(c, '=' | '+' | '-' | '@' | '\t' | '\r'));
+    let guarded = if needs_formula_guard {
+        format!("'{s}")
     } else {
         s.to_owned()
+    };
+    if needs_formula_guard || guarded.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", guarded.replace('"', "\"\""))
+    } else {
+        guarded
     }
 }
 
 fn tsv_clean(s: &str) -> String {
-    s.replace(['\t', '\n', '\r'], " ")
+    let cleaned = s.replace(['\t', '\n', '\r'], " ");
+    if cleaned
+        .chars()
+        .next()
+        .is_some_and(|c| matches!(c, '=' | '+' | '-' | '@'))
+    {
+        format!("'{cleaned}")
+    } else {
+        cleaned
+    }
 }
 
 fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        // Strip XML 1.0 illegal control characters and noncharacters.
+        if (c < '\x20' && !matches!(c, '\t' | '\n' | '\r'))
+            || c == '\x7F'
+            || matches!(c, '\u{FFFE}' | '\u{FFFF}')
+        {
+            continue;
+        }
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 fn truncate_label(s: &str, max_chars: usize) -> String {
@@ -407,6 +448,8 @@ mod tests {
             hardlink_candidates: 0,
             hardlinks_deduped: 0,
             skipped_roots: Vec::new(),
+            raw_root_bytes: None,
+            raw_names: std::collections::HashMap::new(),
         }
     }
 
@@ -435,5 +478,13 @@ mod tests {
         assert!(svg.starts_with("<svg "));
         assert!(svg.contains("<path d=\"M "));
         assert!(svg.contains("</svg>"));
+
+        assert_eq!(csv_escape("=CMD|' /C calc'!A0"), "\"'=CMD|' /C calc'!A0\"");
+        assert_eq!(csv_escape("+SUM(A1:A2)"), "\"'+SUM(A1:A2)\"");
+        assert_eq!(csv_escape("/Users/alice/file.txt"), "/Users/alice/file.txt");
+        assert_eq!(
+            xml_escape("bad\x00\x07\x1f<tag>'\"&"),
+            "bad&lt;tag&gt;&apos;&quot;&amp;"
+        );
     }
 }

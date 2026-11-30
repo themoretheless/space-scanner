@@ -26,7 +26,9 @@ pub enum TreemapMode {
 pub struct FeatureFlags {
     pub show_percent_parent: bool,
     pub debounce_filter_ms: u64,
+    #[serde(default = "default_true", skip_serializing)]
     pub show_shortcuts_hint: bool,
+    #[serde(default = "default_two_u8", skip_serializing)]
     pub sunburst_depth: u8,
     /// File list strip under the central diagram.
     #[serde(default = "default_true")]
@@ -41,6 +43,10 @@ pub struct FeatureFlags {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_two_u8() -> u8 {
+    2
 }
 
 fn default_two() -> usize {
@@ -82,11 +88,12 @@ impl Default for FeatureFlags {
 }
 
 impl FeatureFlags {
-    /// Master switches for cookies/history: off keeps those tags disabled even if Enable all is on.
+    /// Master switches for cookies/history: off keeps those tags disabled via
+    /// `tags_off` without mutating individual per-rule overrides in `prefs.rules`.
     pub fn apply_to_rule_prefs(
         &self,
         prefs: &mut space_clean::RulePrefs,
-        pack: &space_clean::RulePack,
+        _pack: &space_clean::RulePack,
     ) {
         for (on, tag) in [
             (self.scan_browser_cookies, "cookies"),
@@ -98,11 +105,6 @@ impl FeatureFlags {
                 prefs.tags_on.insert(tag.into());
             } else {
                 prefs.tags_off.insert(tag.into());
-                for rule in &pack.rules {
-                    if rule.tags.iter().any(|value| value == tag) {
-                        prefs.set_rule(&rule.id, false);
-                    }
-                }
             }
         }
     }
@@ -214,11 +216,8 @@ impl AppSettings {
         let Some(path) = settings_path() else {
             return;
         };
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
         if let Ok(bytes) = serde_json::to_vec_pretty(self) {
-            let _ = fs::write(path, bytes);
+            let _ = space_clean::write_atomic(&path, &bytes);
         }
     }
 

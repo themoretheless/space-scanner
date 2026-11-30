@@ -468,33 +468,247 @@ fn main() -> Result<()> {
         _ => bail!("unknown command: {cmd}"),
     }
 }
+fn protection_entries(platform: &str, app: &str) -> Vec<(&'static str, String)> {
+    match (platform, app) {
+        ("macos", "chrome") => vec![
+            ("Login Data", "$HOME/Library/Application Support/Google/Chrome/Default/Login Data".into()),
+            ("Bookmarks", "$HOME/Library/Application Support/Google/Chrome/Default/Bookmarks".into()),
+            ("Web Data", "$HOME/Library/Application Support/Google/Chrome/Default/Web Data".into()),
+            ("Local Storage", "$HOME/Library/Application Support/Google/Chrome/Default/Local Storage".into()),
+        ],
+        ("windows", "chrome") => vec![
+            ("Login Data", "%LOCALAPPDATA%/Google/Chrome/User Data/Default/Login Data".into()),
+            ("Bookmarks", "%LOCALAPPDATA%/Google/Chrome/User Data/Default/Bookmarks".into()),
+            ("Local Storage", "%LOCALAPPDATA%/Google/Chrome/User Data/Default/Local Storage".into()),
+        ],
+        ("linux", "chrome") => vec![
+            ("Login Data", "$HOME/.config/google-chrome/Default/Login Data".into()),
+            ("Bookmarks", "$HOME/.config/google-chrome/Default/Bookmarks".into()),
+            ("Local Storage", "$HOME/.config/google-chrome/Default/Local Storage".into()),
+        ],
+        ("macos", "chromium") => vec![
+            ("Login Data", "$HOME/Library/Application Support/Chromium/Default/Login Data".into()),
+            ("Bookmarks", "$HOME/Library/Application Support/Chromium/Default/Bookmarks".into()),
+            ("Web Data", "$HOME/Library/Application Support/Chromium/Default/Web Data".into()),
+            ("Local Storage", "$HOME/Library/Application Support/Chromium/Default/Local Storage".into()),
+        ],
+        ("windows", "chromium") => vec![
+            ("Login Data", "%LOCALAPPDATA%/Chromium/User Data/Default/Login Data".into()),
+            ("Bookmarks", "%LOCALAPPDATA%/Chromium/User Data/Default/Bookmarks".into()),
+            ("Local Storage", "%LOCALAPPDATA%/Chromium/User Data/Default/Local Storage".into()),
+        ],
+        ("linux", "chromium") => vec![
+            ("Login Data", "$HOME/.config/chromium/Default/Login Data".into()),
+            ("Bookmarks", "$HOME/.config/chromium/Default/Bookmarks".into()),
+            ("Local Storage", "$HOME/.config/chromium/Default/Local Storage".into()),
+        ],
+        ("macos", "edge") => vec![
+            ("Login Data", "$HOME/Library/Application Support/Microsoft Edge/Default/Login Data".into()),
+            ("Bookmarks", "$HOME/Library/Application Support/Microsoft Edge/Default/Bookmarks".into()),
+            ("Web Data", "$HOME/Library/Application Support/Microsoft Edge/Default/Web Data".into()),
+            ("Local Storage", "$HOME/Library/Application Support/Microsoft Edge/Default/Local Storage".into()),
+        ],
+        ("windows", "edge") => vec![
+            ("Login Data", "%LOCALAPPDATA%/Microsoft/Edge/User Data/Default/Login Data".into()),
+            ("Bookmarks", "%LOCALAPPDATA%/Microsoft/Edge/User Data/Default/Bookmarks".into()),
+            ("Local Storage", "%LOCALAPPDATA%/Microsoft/Edge/User Data/Default/Local Storage".into()),
+        ],
+        ("linux", "edge") => vec![
+            ("Login Data", "$HOME/.config/microsoft-edge/Default/Login Data".into()),
+            ("Bookmarks", "$HOME/.config/microsoft-edge/Default/Bookmarks".into()),
+            ("Local Storage", "$HOME/.config/microsoft-edge/Default/Local Storage".into()),
+        ],
+        ("macos", "brave") => vec![
+            ("Login Data", "$HOME/Library/Application Support/BraveSoftware/Brave-Browser/Default/Login Data".into()),
+            ("Bookmarks", "$HOME/Library/Application Support/BraveSoftware/Brave-Browser/Default/Bookmarks".into()),
+            ("Web Data", "$HOME/Library/Application Support/BraveSoftware/Brave-Browser/Default/Web Data".into()),
+            ("Local Storage", "$HOME/Library/Application Support/BraveSoftware/Brave-Browser/Default/Local Storage".into()),
+        ],
+        ("windows", "brave") => vec![
+            ("Login Data", "%LOCALAPPDATA%/BraveSoftware/Brave-Browser/User Data/Default/Login Data".into()),
+            ("Bookmarks", "%LOCALAPPDATA%/BraveSoftware/Brave-Browser/User Data/Default/Bookmarks".into()),
+            ("Local Storage", "%LOCALAPPDATA%/BraveSoftware/Brave-Browser/User Data/Default/Local Storage".into()),
+        ],
+        ("linux", "brave") => vec![
+            ("Login Data", "$HOME/.config/BraveSoftware/Brave-Browser/Default/Login Data".into()),
+            ("Bookmarks", "$HOME/.config/BraveSoftware/Brave-Browser/Default/Bookmarks".into()),
+            ("Local Storage", "$HOME/.config/BraveSoftware/Brave-Browser/Default/Local Storage".into()),
+        ],
+        ("macos", "vivaldi") => vec![
+            ("Login Data", "$HOME/Library/Application Support/Vivaldi/Default/Login Data".into()),
+            ("Bookmarks", "$HOME/Library/Application Support/Vivaldi/Default/Bookmarks".into()),
+            ("Web Data", "$HOME/Library/Application Support/Vivaldi/Default/Web Data".into()),
+            ("Local Storage", "$HOME/Library/Application Support/Vivaldi/Default/Local Storage".into()),
+        ],
+        ("windows", "vivaldi") => vec![
+            ("Login Data", "%LOCALAPPDATA%/Vivaldi/User Data/Default/Login Data".into()),
+            ("Bookmarks", "%LOCALAPPDATA%/Vivaldi/User Data/Default/Bookmarks".into()),
+            ("Local Storage", "%LOCALAPPDATA%/Vivaldi/User Data/Default/Local Storage".into()),
+        ],
+        ("linux", "vivaldi") => vec![
+            ("Login Data", "$HOME/.config/vivaldi/Default/Login Data".into()),
+            ("Bookmarks", "$HOME/.config/vivaldi/Default/Bookmarks".into()),
+            ("Local Storage", "$HOME/.config/vivaldi/Default/Local Storage".into()),
+        ],
+        ("macos", "arc") => vec![
+            ("Login Data", "$HOME/Library/Application Support/Arc/User Data/Default/Login Data".into()),
+            ("Bookmarks", "$HOME/Library/Application Support/Arc/User Data/Default/Bookmarks".into()),
+            ("StorableSidebar", "$HOME/Library/Application Support/Arc/StorableSidebar.json".into()),
+            ("Local Storage", "$HOME/Library/Application Support/Arc/User Data/Default/Local Storage".into()),
+        ],
+        ("windows", "arc") => vec![
+            ("Login Data", "%LOCALAPPDATA%/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/Default/Login Data".into()),
+            ("Bookmarks", "%LOCALAPPDATA%/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/Default/Bookmarks".into()),
+            ("Local Storage", "%LOCALAPPDATA%/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/Default/Local Storage".into()),
+        ],
+        ("macos", "firefox") => vec![
+            ("profiles-ini", "$HOME/Library/Application Support/Firefox/profiles.ini".into()),
+            ("installs-ini", "$HOME/Library/Application Support/Firefox/installs.ini".into()),
+            ("Profile Groups", "$HOME/Library/Application Support/Firefox/Profile Groups".into()),
+            ("key4-db", "$HOME/Library/Application Support/Firefox/Profiles/default-release/key4.db".into()),
+        ],
+        ("windows", "firefox") => vec![
+            ("profiles-ini", "%APPDATA%/Mozilla/Firefox/profiles.ini".into()),
+            ("installs-ini", "%APPDATA%/Mozilla/Firefox/installs.ini".into()),
+            ("Profile Groups", "%APPDATA%/Mozilla/Firefox/Profile Groups".into()),
+        ],
+        ("linux", "firefox") => vec![
+            ("profiles-ini", "$HOME/.mozilla/firefox/profiles.ini".into()),
+            ("installs-ini", "$HOME/.mozilla/firefox/installs.ini".into()),
+            ("Profile Groups", "$HOME/.mozilla/firefox/Profile Groups".into()),
+        ],
+        ("macos", "safari") => vec![
+            ("Bookmarks", "$HOME/Library/Safari/Bookmarks.plist".into()),
+            ("Extensions", "$HOME/Library/Safari/Extensions".into()),
+            ("TopSites", "$HOME/Library/Safari/TopSites.plist".into()),
+            ("CloudTabs", "$HOME/Library/Safari/CloudTabs.db".into()),
+        ],
+        ("macos", "thunderbird") => vec![
+            ("profiles-ini", "$HOME/Library/Thunderbird/profiles.ini".into()),
+            ("installs-ini", "$HOME/Library/Thunderbird/installs.ini".into()),
+            ("ImapMail", "$HOME/Library/Thunderbird/Profiles/default/ImapMail".into()),
+            ("Mail", "$HOME/Library/Thunderbird/Profiles/default/Mail".into()),
+        ],
+        ("windows", "thunderbird") => vec![
+            ("profiles-ini", "%APPDATA%/Thunderbird/profiles.ini".into()),
+            ("installs-ini", "%APPDATA%/Thunderbird/installs.ini".into()),
+            ("ImapMail", "%APPDATA%/Thunderbird/Profiles/default/ImapMail".into()),
+        ],
+        ("linux", "thunderbird") => vec![
+            ("profiles-ini", "$HOME/.thunderbird/profiles.ini".into()),
+            ("installs-ini", "$HOME/.thunderbird/installs.ini".into()),
+            ("ImapMail", "$HOME/.thunderbird/Profiles/default/ImapMail".into()),
+        ],
+        ("macos", "1password") => vec![
+            ("Group Container", "$HOME/Library/Group Containers/2BUA8C4S2C.com.1password".into()),
+            ("Data", "$HOME/Library/Application Support/1Password/Data".into()),
+            ("Backups", "$HOME/Library/Application Support/1Password/Backups".into()),
+            ("Settings", "$HOME/Library/Application Support/1Password/settings".into()),
+        ],
+        ("windows", "1password") => vec![
+            ("Data", "%LOCALAPPDATA%/1Password/data".into()),
+            ("Settings", "%LOCALAPPDATA%/1Password/settings".into()),
+            ("Backups", "%APPDATA%/1Password/Backups".into()),
+        ],
+        ("linux", "1password") => vec![
+            ("Data", "$HOME/.config/1Password/data".into()),
+            ("Settings", "$HOME/.config/1Password/settings".into()),
+            ("Databases", "$HOME/.config/1Password/databases".into()),
+        ],
+        ("macos", "bitwarden") => vec![
+            ("Data JSON", "$HOME/Library/Application Support/Bitwarden/data.json".into()),
+            ("Local Storage", "$HOME/Library/Application Support/Bitwarden/Local Storage".into()),
+            ("IndexedDB", "$HOME/Library/Application Support/Bitwarden/IndexedDB".into()),
+            ("Session Storage", "$HOME/Library/Application Support/Bitwarden/Session Storage".into()),
+        ],
+        ("windows", "bitwarden") => vec![
+            ("Data JSON", "%APPDATA%/Bitwarden/data.json".into()),
+            ("Local Storage", "%APPDATA%/Bitwarden/Local Storage".into()),
+            ("IndexedDB", "%APPDATA%/Bitwarden/IndexedDB".into()),
+        ],
+        ("linux", "bitwarden") => vec![
+            ("Data JSON", "$HOME/.config/Bitwarden/data.json".into()),
+            ("Local Storage", "$HOME/.config/Bitwarden/Local Storage".into()),
+            ("IndexedDB", "$HOME/.config/Bitwarden/IndexedDB".into()),
+        ],
+        ("macos", "telegram") => vec![
+            ("Account Keys", "$HOME/Library/Application Support/Telegram Desktop/tdata/key_datas".into()),
+            ("Group Container", "$HOME/Library/Group Containers/6N38VWS5BX.ru.keepcoder.Telegram/account-data".into()),
+            ("D877F783D5D3EF8C", "$HOME/Library/Application Support/Telegram Desktop/tdata/D877F783D5D3EF8C".into()),
+            ("Settings", "$HOME/Library/Application Support/Telegram Desktop/tdata/settingss".into()),
+        ],
+        ("windows", "telegram") => vec![
+            ("Account Keys", "%APPDATA%/Telegram Desktop/tdata/key_datas".into()),
+            ("D877F783D5D3EF8C", "%APPDATA%/Telegram Desktop/tdata/D877F783D5D3EF8C".into()),
+            ("Settings", "%APPDATA%/Telegram Desktop/tdata/settings1".into()),
+        ],
+        ("linux", "telegram") => vec![
+            ("Account Keys", "$HOME/.local/share/TelegramDesktop/tdata/key_datas".into()),
+            ("D877F783D5D3EF8C", "$HOME/.local/share/TelegramDesktop/tdata/D877F783D5D3EF8C".into()),
+            ("Settings", "$HOME/.local/share/TelegramDesktop/tdata/settings1".into()),
+        ],
+        ("macos", "vscode") => vec![
+            ("User Settings", "$HOME/Library/Application Support/Code/User/settings.json".into()),
+            ("Keybindings", "$HOME/Library/Application Support/Code/User/keybindings.json".into()),
+            ("Snippets", "$HOME/Library/Application Support/Code/User/snippets".into()),
+            ("GlobalStorage", "$HOME/Library/Application Support/Code/User/globalStorage".into()),
+        ],
+        ("windows", "vscode") => vec![
+            ("User Settings", "%APPDATA%/Code/User/settings.json".into()),
+            ("Snippets", "%APPDATA%/Code/User/snippets".into()),
+            ("GlobalStorage", "%APPDATA%/Code/User/globalStorage".into()),
+        ],
+        ("linux", "vscode") => vec![
+            ("User Settings", "$HOME/.config/Code/User/settings.json".into()),
+            ("Snippets", "$HOME/.config/Code/User/snippets".into()),
+            ("GlobalStorage", "$HOME/.config/Code/User/globalStorage".into()),
+        ],
+        ("macos", "cursor") => vec![
+            ("User Settings", "$HOME/Library/Application Support/Cursor/User/settings.json".into()),
+            ("Keybindings", "$HOME/Library/Application Support/Cursor/User/keybindings.json".into()),
+            ("Snippets", "$HOME/Library/Application Support/Cursor/User/snippets".into()),
+            ("GlobalStorage", "$HOME/Library/Application Support/Cursor/User/globalStorage".into()),
+        ],
+        ("windows", "cursor") => vec![
+            ("User Settings", "%APPDATA%/Cursor/User/settings.json".into()),
+            ("Snippets", "%APPDATA%/Cursor/User/snippets".into()),
+            ("GlobalStorage", "%APPDATA%/Cursor/User/globalStorage".into()),
+        ],
+        ("linux", "cursor") => vec![
+            ("User Settings", "$HOME/.config/Cursor/User/settings.json".into()),
+            ("Snippets", "$HOME/.config/Cursor/User/snippets".into()),
+            ("GlobalStorage", "$HOME/.config/Cursor/User/globalStorage".into()),
+        ],
+        ("macos", _) => vec![
+            ("User Data", format!("$HOME/Library/Application Support/{app}/User Data")),
+            ("Profiles", format!("$HOME/Library/Application Support/{app}/Profiles")),
+            ("Databases", format!("$HOME/Library/Application Support/{app}/Databases")),
+            ("Local Storage", format!("$HOME/Library/Application Support/{app}/Local Storage")),
+        ],
+        ("windows", _) => vec![
+            ("User Data", format!("%APPDATA%/{app}/User Data")),
+            ("Profiles", format!("%APPDATA%/{app}/Profiles")),
+            ("Databases", format!("%APPDATA%/{app}/Databases")),
+        ],
+        ("linux", _) => vec![
+            ("User Data", format!("$HOME/.config/{app}/User Data")),
+            ("Profiles", format!("$HOME/.config/{app}/Profiles")),
+            ("databases", format!("$HOME/.config/{app}/databases")),
+        ],
+        _ => Vec::new(),
+    }
+}
 fn protections(root: &Path) -> Result<()> {
     let apps = "1password bitwarden keepassxc lastpass authy microsoft-authenticator google-authenticator proton-pass dashlane nordpass keeper enpass yubico electrum exodus metamask ledger-live trezor-suite phantom solflare sparrow-wallet wasabi-wallet monero-wallet bitcoin-core ethereum chrome chromium firefox safari edge brave vivaldi opera tor-browser arc thunderbird outlook proton-mail mailbird spark-mail airmail mailspring signal telegram whatsapp element discord slack teams zoom skype messages facetime contacts calendars reminders notes notion obsidian evernote onenote bear craft todoist things omnifocus logseq roam vscode cursor zed jetbrains xcode android-studio visual-studio github-desktop sourcetree tower fork gitkraken docker-desktop dropbox onedrive google-drive icloud-drive nextcloud syncthing box-drive photos lightroom photoshop affinity-photo capture-one davinci-resolve final-cut-pro logic-pro ableton-live pro-tools premiere-pro blender";
     ensure!(
         apps.split_whitespace().count() == 100,
         "expected 100 app families"
     );
-    for (platform, base, suffixes) in [
-        (
-            "macos",
-            "$HOME/Library/Application Support",
-            vec!["User Data", "Profiles", "Databases", "Local Storage"],
-        ),
-        (
-            "windows",
-            "%APPDATA%",
-            vec!["User Data", "Profiles", "Databases"],
-        ),
-        (
-            "linux",
-            "$HOME/.config",
-            vec!["User Data", "Profiles", "databases"],
-        ),
-    ] {
+    for platform in ["macos", "windows", "linux"] {
         let mut guards = Vec::new();
         for app in apps.split_whitespace() {
-            for suffix in &suffixes {
-                guards.push(json!({"id":format!("protect-{platform}-{}-{}",slug(app),slug(suffix)),"name":format!("Protect {app} {suffix}"),"description":"Hard safety boundary for credentials, profiles, settings, or user-created data.","platform":platform,"paths":[format!("{base}/{app}/{suffix}")],"tags":["never-delete",slug(app),slug(suffix)]}));
+            for (suffix, path) in protection_entries(platform, app) {
+                guards.push(json!({"id":format!("protect-{platform}-{}-{}",slug(app),slug(suffix)),"name":format!("Protect {app} {suffix}"),"description":"Hard safety boundary for credentials, profiles, settings, or user-created data.","platform":platform,"paths":[path],"tags":["never-delete",slug(app),slug(suffix)]}));
             }
         }
         write(
@@ -688,14 +902,17 @@ fn assemble_bundle(
         info_plist(version, icon.is_some()),
     )?;
     if adhoc_sign && cfg!(target_os = "macos") {
-        let _ = std::process::Command::new("codesign")
+        let status = std::process::Command::new("codesign")
             .args(["--force", "--deep", "--sign", "-"])
             .arg(app)
-            .status();
+            .status()
+            .context("failed to run codesign")?;
+        ensure!(status.success(), "codesign failed for {}", app.display());
     }
     Ok(())
 }
 
+#[cfg(test)]
 fn bundle_app(binary: &Path, rules_dir: &Path, app: &Path, adhoc_sign: bool) -> Result<()> {
     assemble_bundle(binary, rules_dir, app, adhoc_sign, true, None)
 }
@@ -717,7 +934,7 @@ fn dist(repo: &Path, include_generated: bool, zip: bool, build: bool) -> Result<
         &target.join("release").join(exe),
         &repo.join("rules"),
         &app,
-        false,
+        cfg!(target_os = "macos"),
         include_generated,
         icon.as_deref(),
     )?;
@@ -750,7 +967,7 @@ fn dist(repo: &Path, include_generated: bool, zip: bool, build: bool) -> Result<
 
 fn build_release_app(repo: &Path) -> Result<PathBuf> {
     let status = std::process::Command::new("cargo")
-        .args(["build", "-p", "space-app", "--release"])
+        .args(["build", "-p", "space-app", "--release", "--locked"])
         .current_dir(repo)
         .status()?;
     ensure!(status.success(), "app build failed");
@@ -763,18 +980,21 @@ fn launch(repo: &Path) -> Result<()> {
         "run-app bundles a macOS app; elsewhere use cargo run -p space-app --release"
     );
     let target = build_release_app(repo)?;
-    let app = std::env::temp_dir().join("SpaceScanner.app");
+    let app = target.join("run/SpaceScanner.app");
     for name in ["SpaceScanner", "space-scanner"] {
         let _ = std::process::Command::new("pkill")
             .args(["-x", name])
             .status();
     }
     std::thread::sleep(std::time::Duration::from_millis(200));
-    bundle_app(
+    let icon = find_icon(repo);
+    assemble_bundle(
         &target.join("release/space-scanner"),
         &repo.join("rules"),
         &app,
+        true,
         false,
+        icon.as_deref(),
     )?;
     ensure!(
         std::process::Command::new("open")
@@ -796,11 +1016,14 @@ fn dist_app(repo: &Path) -> Result<()> {
     let dist_dir = target.join("dist");
     fs::create_dir_all(&dist_dir)?;
     let app = dist_dir.join("SpaceScanner.app");
-    bundle_app(
+    let icon = find_icon(repo);
+    assemble_bundle(
         &target.join("release/space-scanner"),
         &repo.join("rules"),
         &app,
         true,
+        true,
+        icon.as_deref(),
     )?;
     let zip_path = dist_dir.join("SpaceScanner-macos.zip");
     if zip_path.exists() {

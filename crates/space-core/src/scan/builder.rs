@@ -1,12 +1,13 @@
 //! Single-allocation `SpaceTree` builder with reverse topological size rollup.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::dag::{
     normalize_root_display, resolve_hardlink_dag, DirRec, FileRec, SmallBucket, WorkerShard,
 };
-use crate::tree::{Node, NodeId, SpaceTree};
+use crate::tree::{raw_name_if_distinct, Node, NodeId, SpaceTree};
 
 pub(crate) struct BuildMeta {
     pub skipped_errors: u64,
@@ -51,6 +52,7 @@ pub(crate) fn build_tree(
         .saturating_add(files.len())
         .saturating_add(small_by_dir.iter().filter(|b| b.count > 0).count());
     let mut nodes: Vec<Node> = Vec::with_capacity(est_nodes);
+    let mut raw_names: HashMap<u32, Box<[u8]>> = HashMap::new();
 
     nodes.push(Node {
         name: normalize_root_display(root),
@@ -72,6 +74,9 @@ pub(crate) fn build_tree(
         let my_id = u32::try_from(nodes.len())
             .map(NodeId)
             .map_err(|_| "node id overflow".to_string())?;
+        if let Some(raw) = dir.raw_name {
+            raw_names.insert(my_id.0, raw);
+        }
         nodes.push(Node {
             name: dir.name,
             apparent_size: 0,
@@ -106,6 +111,9 @@ pub(crate) fn build_tree(
         let child_id = u32::try_from(nodes.len())
             .map(NodeId)
             .map_err(|_| "node id overflow".to_string())?;
+        if let Some(raw) = file.raw_name {
+            raw_names.insert(child_id.0, raw);
+        }
         nodes.push(Node {
             name: file.name,
             apparent_size: file.apparent,
@@ -183,8 +191,11 @@ pub(crate) fn build_tree(
     let mut skipped_roots = meta.skipped_roots;
     skipped_roots.sort();
 
+    let root_display = root.display().to_string();
+    let raw_root_bytes = raw_name_if_distinct(root.as_os_str(), &root_display);
+
     Ok(SpaceTree {
-        root_path: root.display().to_string(),
+        root_path: root_display,
         nodes,
         root: NodeId(0),
         scanned_at_unix,
@@ -193,5 +204,7 @@ pub(crate) fn build_tree(
         hardlink_candidates,
         hardlinks_deduped,
         skipped_roots,
+        raw_root_bytes,
+        raw_names,
     })
 }

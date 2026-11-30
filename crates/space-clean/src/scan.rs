@@ -19,6 +19,16 @@ pub struct ScanOptions {
     pub min_age_override: Option<u64>,
     /// Optional per-rule min_age from [`crate::manager::RulePrefs`].
     pub prefs_min_age: std::collections::BTreeMap<String, u64>,
+    /// Optional cooperative cancellation flag checked during rule and directory walks.
+    pub cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+impl ScanOptions {
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -40,6 +50,16 @@ pub struct Finding {
     /// Newest modification time observed for this finding (seconds since UNIX_EPOCH).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modified_unix: Option<u64>,
+}
+
+impl Finding {
+    pub fn risk_level(&self) -> Risk {
+        if self.report_only {
+            Risk::ReportOnly
+        } else {
+            Risk::parse(&self.risk).unwrap_or(Risk::Low)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -86,10 +106,9 @@ pub fn rules_present_on_disk<'a>(
     rules
         .into_iter()
         .filter(|rule| {
-            rule.paths
-                .iter()
-                .filter_map(|template| expander.expand(template))
-                .any(|root| root.symlink_metadata().is_ok())
+            rule.paths.iter().any(|template| {
+                resolve_roots(Some(&expander), template).is_ok_and(|roots| !roots.is_empty())
+            })
         })
         .map(|rule| rule.id.clone())
         .collect()
@@ -273,29 +292,116 @@ fn min_age_for(opts: &ScanOptions, rule: &Rule) -> u64 {
         .unwrap_or(rule.min_age_days)
 }
 
-/// Resolve a rule root once: `Ok(None)` when it does not exist (silently
-/// skipped), `Err` with a reason when it exists but cannot be used.
-fn resolve_root(
+const MAX_WILDCARD_ROOTS: usize = 256;
+
+fn component_has_wildcard(s: &str) -> bool {
+    s.contains('*') || s.contains('?')
+}
+
+fn expand_wildcard_segments(expanded: &Path) -> Vec<PathBuf> {
+    use std::path::Component;
+    let mut prefix = PathBuf::new();
+    let mut tail: Vec<String> = Vec::new();
+    let mut seen_wild = false;
+    for comp in expanded.components() {
+        match comp {
+            Component::Normal(os) => {
+                let text = os.to_string_lossy();
+                if seen_wild || component_has_wildcard(&text) {
+                    seen_wild = true;
+                    tail.push(text.into_owned());
+                } else {
+                    prefix.push(os);
+                }
+            }
+            other if !seen_wild => prefix.push(other.as_os_str()),
+            _ => return Vec::new(),
+        }
+    }
+    if !seen_wild {
+        return vec![expanded.to_path_buf()];
+    }
+    if prefix.symlink_metadata().is_err() {
+        return Vec::new();
+    }
+    let mut current = vec![prefix];
+    for seg in &tail {
+        if current.is_empty() {
+            break;
+        }
+        let mut next = Vec::new();
+        if component_has_wildcard(seg) {
+            let Ok(glob) = Glob::new(seg) else {
+                return Vec::new();
+            };
+            let matcher = glob.compile_matcher();
+            for dir in &current {
+                let Ok(rd) = std::fs::read_dir(dir) else {
+                    continue;
+                };
+                for entry in rd.flatten() {
+                    if entry.file_type().is_ok_and(|ft| ft.is_symlink()) {
+                        continue;
+                    }
+                    if matcher.is_match(entry.file_name()) {
+                        next.push(entry.path());
+                        if next.len() >= MAX_WILDCARD_ROOTS {
+                            break;
+                        }
+                    }
+                }
+                if next.len() >= MAX_WILDCARD_ROOTS {
+                    break;
+                }
+            }
+        } else {
+            for dir in &current {
+                let child = dir.join(seg);
+                if child
+                    .symlink_metadata()
+                    .is_ok_and(|m| !m.file_type().is_symlink())
+                {
+                    next.push(child);
+                    if next.len() >= MAX_WILDCARD_ROOTS {
+                        break;
+                    }
+                }
+            }
+        }
+        current = next;
+    }
+    current.sort();
+    current.dedup();
+    current
+}
+
+/// Resolve a rule path template (including segment wildcards like `JetBrains/CLion*`)
+/// to zero or more canonical, safety-checked roots.
+fn resolve_roots(
     expander: Option<&PathTemplateExpander>,
     template: &str,
-) -> std::result::Result<Option<PathBuf>, String> {
+) -> std::result::Result<Vec<PathBuf>, String> {
     let Some(expanded_root) = expander.and_then(|expander| expander.expand(template)) else {
         return Err(format!("{template} (unexpanded)"));
     };
-    let root = match canonical_root(&expanded_root) {
-        Ok(Some(root)) => root,
-        Ok(None) => return Ok(None),
-        Err(error) => {
-            return Err(format!(
-                "{} (cannot normalize: {error})",
-                expanded_root.display()
-            ))
+    let candidates = expand_wildcard_segments(&expanded_root);
+    let mut out = Vec::new();
+    for cand in candidates {
+        let root = match canonical_root(&cand) {
+            Ok(Some(root)) => root,
+            Ok(None) => continue,
+            Err(error) => {
+                return Err(format!("{} (cannot normalize: {error})", cand.display()));
+            }
+        };
+        if !is_safe_rule_root_normalized(&root) {
+            return Err(format!("{} (blocked by safety)", root.display()));
         }
-    };
-    if !is_safe_rule_root_normalized(&root) {
-        return Err(format!("{} (blocked by safety)", root.display()));
+        out.push(root);
     }
-    Ok(Some(root))
+    out.sort();
+    out.dedup();
+    Ok(out)
 }
 
 fn scan_rules_impl<'a>(
@@ -338,6 +444,9 @@ fn scan_rules_impl<'a>(
         matched_rules,
     } = &mut results;
     for (rule_index, rule) in rules.into_iter().enumerate() {
+        if opts.is_cancelled() {
+            anyhow::bail!("scan cancelled");
+        }
         progress.current_rule = rule.name.clone();
         progress.rules_done = rule_index;
         on_progress.emit(&progress);
@@ -350,13 +459,16 @@ fn scan_rules_impl<'a>(
         let globs = RuleGlobs::compile(&mut glob_cache, rule)?;
 
         for template in &rule.paths {
-            let root = match resolve_root(expander.as_ref(), template) {
-                Ok(Some(root)) => root,
-                Ok(None) => {
+            if opts.is_cancelled() {
+                anyhow::bail!("scan cancelled");
+            }
+            let resolved = match resolve_roots(expander.as_ref(), template) {
+                Ok(roots) if roots.is_empty() => {
                     progress.roots_done += 1;
                     on_progress.emit(&progress);
                     continue;
                 }
+                Ok(roots) => roots,
                 Err(reason) => {
                     skipped_roots.push(reason);
                     progress.roots_done += 1;
@@ -364,56 +476,58 @@ fn scan_rules_impl<'a>(
                     continue;
                 }
             };
-            progress.current_path = root.clone();
-            on_progress.emit(&progress);
-
-            let traversal_key = TraversalKey::new(&root, rule, min_age, &globs);
-            if let Some(previous) = traversals.get(&traversal_key) {
-                if !previous.is_empty() {
-                    matched_rules.insert(rule.id.clone());
+            for root in resolved {
+                if opts.is_cancelled() {
+                    anyhow::bail!("scan cancelled");
                 }
-                // Findings already carry the earlier rule's attribution, which
-                // stable path sorting and deduplication would have retained.
-                progress.roots_done += 1;
+                progress.current_path = root.clone();
                 on_progress.emit(&progress);
-                continue;
-            }
-            let findings_start = findings.len();
-            let mut markers = MarkerCache::default();
-            let mut hardlinks = HardlinkSet::default();
-            match rule.delete_mode {
-                DeleteMode::Path => {
-                    if let Some(f) = consider_path(
-                        &root,
-                        &root,
-                        rule,
-                        min_age,
-                        &globs,
-                        &mut markers,
-                        &mut hardlinks,
-                        &mut progress,
-                        &mut on_progress,
-                    ) {
+
+                let traversal_key = TraversalKey::new(&root, rule, min_age, &globs);
+                if let Some(previous) = traversals.get(&traversal_key) {
+                    if !previous.is_empty() {
                         matched_rules.insert(rule.id.clone());
-                        record_finding_progress(&f, &mut progress);
-                        findings.push(f);
+                    }
+                    continue;
+                }
+                let findings_start = findings.len();
+                let mut markers = MarkerCache::default();
+                let mut hardlinks = HardlinkSet::default();
+                match rule.delete_mode {
+                    DeleteMode::Path => {
+                        if let Some(f) = consider_path(
+                            &root,
+                            &root,
+                            rule,
+                            min_age,
+                            &globs,
+                            &mut markers,
+                            &mut hardlinks,
+                            &mut progress,
+                            &mut on_progress,
+                        ) {
+                            matched_rules.insert(rule.id.clone());
+                            record_finding_progress(&f, &mut progress);
+                            findings.push(f);
+                        }
+                    }
+                    DeleteMode::Contents => {
+                        collect_under(
+                            &root,
+                            rule,
+                            opts,
+                            min_age,
+                            &globs,
+                            &mut markers,
+                            findings,
+                            matched_rules,
+                            &mut progress,
+                            &mut on_progress,
+                        )?;
                     }
                 }
-                DeleteMode::Contents => {
-                    collect_under(
-                        &root,
-                        rule,
-                        min_age,
-                        &globs,
-                        &mut markers,
-                        findings,
-                        matched_rules,
-                        &mut progress,
-                        &mut on_progress,
-                    )?;
-                }
+                traversals.insert(traversal_key, findings_start..findings.len());
             }
-            traversals.insert(traversal_key, findings_start..findings.len());
             progress.roots_done += 1;
             on_progress.emit(&progress);
         }
@@ -481,21 +595,33 @@ fn scan_grouped_project_rules(
             },
         );
         for template in &rule.paths {
-            let root = match resolve_root(expander, template) {
-                Ok(Some(root)) => root,
-                Ok(None) => {
+            if opts.is_cancelled() {
+                anyhow::bail!("scan cancelled");
+            }
+            let resolved = match resolve_roots(expander, template) {
+                Ok(roots) if roots.is_empty() => {
                     progress.roots_done += 1;
                     continue;
                 }
+                Ok(roots) => roots,
                 Err(reason) => {
                     skipped_roots.push(reason);
                     progress.roots_done += 1;
                     continue;
                 }
             };
-            let group = roots.entry(root).or_default();
-            group.rule_indexes.push(index);
-            group.root_occurrences += 1;
+            let mut counted = false;
+            for root in resolved {
+                let group = roots.entry(root).or_default();
+                group.rule_indexes.push(index);
+                if !counted {
+                    group.root_occurrences += 1;
+                    counted = true;
+                }
+            }
+            if !counted {
+                progress.roots_done += 1;
+            }
         }
     }
 
@@ -503,6 +629,9 @@ fn scan_grouped_project_rules(
     on_progress.emit(progress);
     let mut pending_sizes = Vec::new();
     for (root, mut group) in roots {
+        if opts.is_cancelled() {
+            anyhow::bail!("scan cancelled");
+        }
         group.rule_indexes.sort_unstable();
         group.rule_indexes.dedup();
         let active: Vec<&CompiledProjectRule<'_>> = group
@@ -512,6 +641,7 @@ fn scan_grouped_project_rules(
             .collect();
         collect_grouped_project_root(
             &root,
+            opts,
             &active,
             findings,
             matched_rules,
@@ -526,8 +656,10 @@ fn scan_grouped_project_rules(
     Ok(grouped_indexes)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_grouped_project_root(
     root: &Path,
+    opts: &ScanOptions,
     rules: &[&CompiledProjectRule<'_>],
     findings: &mut Vec<Finding>,
     matched_rules: &mut BTreeSet<String>,
@@ -554,6 +686,9 @@ fn collect_grouped_project_root(
         let path = entry.path();
         progress.entries_seen = progress.entries_seen.saturating_add(1);
         if progress.entries_seen.is_multiple_of(64) {
+            if opts.is_cancelled() {
+                anyhow::bail!("scan cancelled");
+            }
             progress.current_path = path.to_path_buf();
             on_progress.emit(progress);
         }
@@ -627,14 +762,24 @@ fn collect_grouped_project_root(
         let selected = matching
             .iter()
             .copied()
-            .max_by_key(|compiled| compiled.rule.risk.rank())
+            .min_by(|a, b| {
+                a.rule
+                    .is_report_only()
+                    .cmp(&b.rule.is_report_only())
+                    .then_with(|| a.rule.risk.rank().cmp(&b.rule.risk.rank()))
+                    .then_with(|| a.rule.id.cmp(&b.rule.id))
+            })
             .expect("non-empty matching rules");
         for compiled in &matching {
             matched_rules.insert(compiled.rule.id.clone());
         }
-        let report_only = matching
+        let report_only = selected.rule.is_report_only();
+        let min_age_days = matching
             .iter()
-            .any(|compiled| compiled.rule.is_report_only());
+            .filter(|c| c.rule.is_report_only() == report_only)
+            .map(|c| c.min_age)
+            .max()
+            .unwrap_or(selected.min_age);
         let finding = Finding {
             rule_id: selected.rule.id.clone(),
             category: selected.rule.category.clone(),
@@ -644,7 +789,7 @@ fn collect_grouped_project_root(
             is_dir: true,
             report_only,
             root: Some(root.to_path_buf()),
-            min_age_days: selected.min_age,
+            min_age_days,
             modified_unix: system_time_to_unix(newest.flatten()),
         };
         record_finding_progress(&finding, progress);
@@ -767,6 +912,7 @@ fn matches_either(patterns: &GlobSet, rel: &Candidate<'_>, full: &Candidate<'_>)
 fn collect_under(
     root: &Path,
     rule: &Rule,
+    opts: &ScanOptions,
     min_age: u64,
     globs: &RuleGlobs,
     markers: &mut MarkerCache,
@@ -775,6 +921,28 @@ fn collect_under(
     progress: &mut JunkScanProgress,
     on_progress: &mut ProgressReporter<impl FnMut(JunkScanProgress)>,
 ) -> Result<()> {
+    if root.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        let mut hardlinks = HardlinkSet::default();
+        let anchor = root.parent().unwrap_or(root);
+        if !is_never_touch_normalized(root) {
+            if let Some(f) = consider_path(
+                root,
+                anchor,
+                rule,
+                min_age,
+                globs,
+                markers,
+                &mut hardlinks,
+                progress,
+                on_progress,
+            ) {
+                matched_rules.insert(rule.id.clone());
+                record_finding_progress(&f, progress);
+                findings.push(f);
+            }
+        }
+        return Ok(());
+    }
     // Prefer top-level cleanable units under the rule root (CleanMyMac/BleachBit style)
     // so sizes are not double-counted across parents and children.
     // If include_globs are set, walk deeper. Rules may opt into matching whole
@@ -796,6 +964,9 @@ fn collect_under(
         let path = entry.path();
         progress.entries_seen = progress.entries_seen.saturating_add(1);
         if progress.entries_seen.is_multiple_of(64) {
+            if opts.is_cancelled() {
+                anyhow::bail!("scan cancelled");
+            }
             progress.current_path = path.to_path_buf();
             on_progress.emit(progress);
         }
@@ -1517,5 +1688,110 @@ exclude_globs: ['**/keep.log']
         assert_eq!(report.findings[0].rule_id, "z-low");
         assert_eq!(report.findings[0].risk, "low");
         assert!(!report.findings[0].report_only);
+    }
+
+    #[test]
+    fn wildcard_roots_file_roots_cancellation_and_privacy_globs_behave_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let jb = dir.path().join("JetBrains/CLion2026.2/caches");
+        fs::create_dir_all(&jb).unwrap();
+        fs::write(jb.join("idx.bin"), b"12345").unwrap();
+        let log_file = dir.path().join("app.log");
+        fs::write(&log_file, b"hello").unwrap();
+
+        let wild_rule = Rule {
+            id: "wild-jb".into(),
+            name: "Wildcard JetBrains".into(),
+            description: "Wildcard segment test".into(),
+            category: "dev".into(),
+            platform: Platform::Any,
+            risk: Risk::Low,
+            kind: JunkKind::Cache,
+            default_enabled: true,
+            min_age_days: 0,
+            paths: vec![
+                format!("{}/JetBrains/CLion*/caches", dir.path().display()),
+                log_file.to_string_lossy().into_owned(),
+            ],
+            include_globs: vec![],
+            exclude_globs: vec![],
+            required_ancestor_globs: vec![],
+            match_directories: false,
+            max_depth: 4,
+            delete_mode: DeleteMode::Contents,
+            report_only: false,
+            tags: vec![],
+            inferred_tags: vec![],
+        };
+        let report = scan_rules([&wild_rule], &ScanOptions::default()).unwrap();
+        assert_eq!(report.findings.len(), 2);
+
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let opts = ScanOptions {
+            cancel: Some(cancel),
+            ..Default::default()
+        };
+        assert!(scan_rules([&wild_rule], &opts).is_err());
+
+        // Verify browser-privacy Windows rules only hit cookies/history, never Login Data / key4.db.
+        let categories_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rules/categories");
+        let bp_pack = RulePack::load_many(&[categories_dir]).unwrap();
+        let chrome_dir = dir.path().join("Google/Chrome/User Data/Default");
+        fs::create_dir_all(chrome_dir.join("Network")).unwrap();
+        fs::write(chrome_dir.join("Login Data"), b"secret-passwords").unwrap();
+        fs::write(chrome_dir.join("Bookmarks"), b"bookmarks").unwrap();
+        fs::write(chrome_dir.join("Network/Cookies"), b"cookie-jar").unwrap();
+        let ff_dir = dir.path().join("Firefox/Profiles/abc.default");
+        fs::create_dir_all(&ff_dir).unwrap();
+        fs::write(ff_dir.join("key4.db"), b"master-key").unwrap();
+        fs::write(ff_dir.join("logins.json"), b"saved-logins").unwrap();
+        fs::write(ff_dir.join("cookies.sqlite"), b"ff-cookies").unwrap();
+
+        let mut test_rules: Vec<Rule> = bp_pack
+            .rules
+            .into_iter()
+            .filter(|r| {
+                matches!(
+                    r.id.as_str(),
+                    "priv-history-google-chrome-download-history"
+                        | "priv-cookies-google-chrome-extension-cookies"
+                        | "priv-cookies-google-chrome-web-browsing-cookies"
+                        | "priv-history-mozilla-firefox-autocomplete-history"
+                        | "priv-cookies-mozilla-firefox-web-browsing-cookies"
+                )
+            })
+            .collect();
+        assert_eq!(test_rules.len(), 5);
+        for r in &mut test_rules {
+            r.platform = Platform::Any;
+            if r.id.contains("chrome") {
+                r.paths = vec![dir
+                    .path()
+                    .join("Google/Chrome")
+                    .to_string_lossy()
+                    .into_owned()];
+            } else {
+                r.paths = vec![dir
+                    .path()
+                    .join("Firefox/Profiles")
+                    .to_string_lossy()
+                    .into_owned()];
+            }
+        }
+        let bp_report = scan_rules(&test_rules, &ScanOptions::default()).unwrap();
+        let matched_names: Vec<String> = bp_report
+            .findings
+            .iter()
+            .filter_map(|f| f.path.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        assert!(matched_names.iter().any(|n| n == "Cookies"));
+        assert!(matched_names.iter().any(|n| n == "cookies.sqlite"));
+        for forbidden in ["Login Data", "Bookmarks", "key4.db", "logins.json"] {
+            assert!(
+                !matched_names.iter().any(|n| n == forbidden),
+                "browser-privacy matched sensitive file {forbidden}: {matched_names:?}"
+            );
+        }
     }
 }

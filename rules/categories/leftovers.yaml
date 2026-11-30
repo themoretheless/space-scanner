@@ -141,10 +141,11 @@ rules:
   min_age_days: 0
   paths:
   - "$HOME/Library/Application Support/JetBrains"
-  delete_mode: path
+  match_directories: true
+  delete_mode: contents
   max_depth: 4
   include_globs:
-  - "**/DataGrip*/**"
+  - "DataGrip*"
   report_only: true
 - id: db-dbeaver-workspace-report
   name: DBeaver workspace and secure store (report-only)
@@ -7278,7 +7279,7 @@ rules:
   category: leftovers
   platform: macos
   risk: high
-  default_enabled: true
+  default_enabled: false
   min_age_days: 7
   paths:
   - "$HOME/Library/Application Support/Google"

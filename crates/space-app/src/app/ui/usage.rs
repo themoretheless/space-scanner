@@ -887,7 +887,7 @@ impl SpaceApp {
                     .on_hover_text(t("Rebuild the index for the folder in view"))
                     .clicked()
             {
-                self.incremental_rescan_focus();
+                self.incremental_rescan_dir(id);
             }
         };
         if fits {
