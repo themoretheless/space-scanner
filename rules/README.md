@@ -131,8 +131,8 @@ App: **Rules** window — Categories / Kinds / Danger / Tags tabs. On each OS, o
 
 ## Duplicate audit
 
-The catalog contains 1,533,179 rules, including 600,000 report-only PyPI probes,
-after removing 1,187 exact duplicates from earlier batches.
+The catalog contains 1,539,637 rules, including 600,000 report-only PyPI probes,
+after removing 1,189 exact duplicates from earlier batches.
 The separate 1,000 protection rules are preserved.
 
 ```bash

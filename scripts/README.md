@@ -12,6 +12,7 @@ cargo run -p space-tools -- catalog names.txt catalog-wave 15000
 cargo run -p space-tools -- pypi
 cargo run -p space-tools -- run-app
 cargo run -p space-tools -- dist-app
+cargo run -p space-tools -- dist --no-generated
 cargo test -p space-mcp --test stdio
 ```
 
@@ -37,6 +38,10 @@ disabled report-only probes. Snapshot paths are hypotheses, not verified layouts
 The project UX plan, Top-200 roadmap and feature catalog are maintained directly in `docs/PLAN.md`.
 `run-app` builds, bundles and opens the release application on macOS.
 `dist-app` packages `target/dist/SpaceScanner.app` (ad-hoc signed) and `target/dist/SpaceScanner-macos.zip`.
+`dist [--no-generated] [--zip] [--no-build]` is the bundle step CI runs on macOS:
+it builds the release app, assembles `target/dist/SpaceScanner.app` with the rule packs,
+and optionally zips it. `--no-generated` leaves generated packs out, `--no-build` reuses
+an existing release binary.
 On other platforms run `cargo run -p space-app --release`.
 
 The historical expansion-wave generators are retired. Their checked-in YAML

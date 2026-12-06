@@ -17,7 +17,7 @@ Fast native disk-space explorer (Duc-style index + Scanner/WinDirStat/DaisyDisk 
 - Small files (&lt;512KB) rolled into one node per folder (faster index, less RAM)
 - Hardlink dedup, **On disk / Apparent** sizes
 - Pre-sorted tree + `Arc` UI (no per-frame clone)
-- Zstd-compressed on-disk cache (`CACHE_VERSION = 6`) with **stale** badge and blake3 checksums
+- Zstd-compressed on-disk cache (`CACHE_VERSION = 7`) with **stale** badge and blake3 checksums
 - Volumes list, Back/Forward, filter (debounce, dirs/files, size presets), largest files, Reveal in Finder
 - Hover tooltips + sidebar highlight/scroll; path + % of parent
 - Keyboard nav (arrows, Enter, Esc, ⌘1–4 views, ⌘⇧C copy path) — press **?**
@@ -102,7 +102,7 @@ cargo bench -p space-core --features bench --bench scan -- --profile normal
 
 ### Junk cleaner (from ppduster)
 
-Rules live in [`rules/`](rules/) — **1,533,179** total across `categories/`, `platforms/`, and `generated/`, including 600,000 disabled, report-only PyPI cache probes. See [`rules/README.md`](rules/README.md).
+Rules live in [`rules/`](rules/) — **1,539,637** total across `categories/`, `platforms/`, and `generated/`, including 600,000 disabled, report-only PyPI cache probes. See [`rules/README.md`](rules/README.md).
 
 **Rule manager** (prefs overlay, does not edit YAML):
 - App: **Rules** button → search / toggle rules & categories / Enable all / Reset

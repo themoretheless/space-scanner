@@ -77,7 +77,7 @@ The primary job is to answer **"what is taking up space, and what can I safely c
 - **Completed UX & performance refinements**:
   1. Richer scan coverage and outcome presentation (clear summary of inaccessible/skipped roots after folder and volume scans).
   2. Accessible keyboard and screen-reader selection controls for custom-painted map shapes and list rows (`A11y` items below).
-  3. macOS bulk metadata reader (`getattrlistbulk` candidate identified in [PERF.md](PERF.md)) with separate correctness and cold-disk IO measurements.
+  3. macOS bulk metadata reader (`getattrlistbulk` in `crates/space-core/src/scan/reader.rs`) with a bulk-vs-`read_dir` parity test and warm-fixture wall-time measurements in [PERF.md](PERF.md); cold whole-disk IO was not measured.
 
 ---
 
