@@ -24,6 +24,11 @@ mod caches;
 mod ui;
 mod workers;
 
+/// Language, skin and contrast are process-global, so every test that renders a
+/// frame holds this lock from before it reads them until after it restores them.
+#[cfg(test)]
+pub(crate) static UI_GLOBALS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[derive(Clone, Debug)]
 pub(crate) struct BasketItem {
     pub(crate) path: PathBuf,
@@ -1117,6 +1122,9 @@ mod ui_smoke_tests {
 
     #[test]
     fn headless_ui_renders_all_views_modes_dialogs_and_locales() {
+        let _ui = crate::app::UI_GLOBALS_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let _guard = RestoreUiGlobals {
             lang: i18n::get(),
             high_contrast: theme::high_contrast(),
@@ -1194,6 +1202,161 @@ mod ui_smoke_tests {
         step_ui(&ctx, &mut app, 1280.0, 800.0);
         app.mode = Mode::Explore;
         step_ui(&ctx, &mut app, 700.0, 800.0);
+    }
+
+    #[test]
+    fn report_only_card_opens_the_manual_rules_section_without_empty_state() {
+        let _ui = crate::app::UI_GLOBALS_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = RestoreUiGlobals {
+            lang: i18n::get(),
+            high_contrast: theme::high_contrast(),
+            skin: theme::skin(),
+        };
+        i18n::set(Lang::En);
+        theme::set_high_contrast(false);
+
+        let ctx = egui::Context::default();
+        let mut app = SpaceApp::test_instance(synthetic_tree());
+        theme::apply(&ctx, app.settings.skin);
+        app.mode = Mode::Clean;
+        app.junk.set_report(space_clean::ScanReport {
+            total_bytes: 4_096,
+            findings: vec![space_clean::Finding {
+                rule_id: "listed-only".into(),
+                category: "cache".into(),
+                risk: "report-only".into(),
+                path: "/tmp/space-smoke-fixture/listed".into(),
+                bytes: 4_096,
+                is_dir: true,
+                report_only: true,
+                root: None,
+                min_age_days: 0,
+                modified_unix: None,
+            }],
+            rules_matched: 1,
+            rules_scanned: 1,
+            skipped_roots: Vec::new(),
+        });
+        // Keep the click from pulling the full on-disk catalog into a unit test.
+        app.rule_mgr_loading = true;
+
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 900.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| app.ui(ctx))
+        };
+
+        let painted = frame(Vec::new());
+        let texts: Vec<&egui::epaint::TextShape> = painted
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.galley.text().starts_with("Listed only, never removed")),
+            "list-only findings must be advertised on the Clean page"
+        );
+        assert!(
+            !texts
+                .iter()
+                .any(|t| t.galley.text() == "Nothing to clean right now."),
+            "list-only findings are not an empty Clean page"
+        );
+        let button = texts
+            .iter()
+            .find(|t| t.galley.text() == "Review in Rules")
+            .expect("review button painted");
+        let pos = button.pos + button.galley.size() / 2.0;
+
+        frame(vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        frame(vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+
+        assert!(app.rules.open, "the Rules window must open");
+        assert_eq!(
+            app.rules.section,
+            crate::rules_panel::Section::Manual,
+            "Automatic hides report-only rules, so the button must land on Manual"
+        );
+        assert!(app.rules.category.is_none());
+    }
+
+    #[test]
+    fn basket_bar_actions_are_not_clipped_at_any_window_width() {
+        let _ui = crate::app::UI_GLOBALS_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = RestoreUiGlobals {
+            lang: i18n::get(),
+            high_contrast: theme::high_contrast(),
+            skin: theme::skin(),
+        };
+        theme::set_high_contrast(false);
+
+        let ctx = egui::Context::default();
+        let mut app = SpaceApp::test_instance(synthetic_tree());
+        theme::apply(&ctx, app.settings.skin);
+        app.mode = Mode::Explore;
+        app.review = vec![NodeId(1), NodeId(2)];
+        assert!(app.basket_len() > 0, "fixture must fill the basket");
+
+        for lang in [Lang::En, Lang::Ru] {
+            i18n::set(lang);
+            for width in [640.0_f32, 700.0, 860.0, 900.0, 1180.0, 1280.0] {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 800.0),
+                    )),
+                    ..Default::default()
+                };
+                let output = ctx.run(input, |ctx| app.ui(ctx));
+                for key in ["Move to Trash…", "Delete permanently…", "Clear selection"] {
+                    let want = i18n::t(key);
+                    let found = output
+                        .shapes
+                        .iter()
+                        .filter_map(|shape| match &shape.shape {
+                            egui::Shape::Text(text) => Some((text, shape.clip_rect)),
+                            _ => None,
+                        })
+                        .find(|(text, _)| text.galley.text().replace('\n', "") == want);
+                    let (text, clip) = found.unwrap_or_else(|| {
+                        panic!("{key} not painted at width {width} in {lang:?}")
+                    });
+                    let galley = text.galley.rect;
+                    assert!(
+                        galley.left() >= clip.left() - 0.5 && galley.right() <= clip.right() + 0.5,
+                        "{key} is clipped at width {width} in {lang:?}: text {galley:?} vs clip {clip:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

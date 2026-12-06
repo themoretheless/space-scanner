@@ -45,7 +45,6 @@ pub fn draw(ui: &mut Ui, ctx: &mut DrawCtx<'_>) -> ViewAction {
         y: super::quantize_pos(map_rect.top()),
         w: super::quantize_px(map_rect.width()),
         h: super::quantize_px(map_rect.height()),
-        review_sig: 0,
         view_opts: ((max_nest as u64) << 8) | mode_flag | (super::theme_bits() << 16),
     };
 

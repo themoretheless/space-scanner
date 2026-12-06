@@ -450,7 +450,6 @@ pub struct GeomKey {
     pub y: i16,
     pub w: u16,
     pub h: u16,
-    pub review_sig: u64,
     pub view_opts: u64,
 }
 
@@ -506,8 +505,6 @@ pub struct DrawCtx<'a> {
     pub mode: SizeMode,
     pub filter: &'a ViewFilter,
     pub filter_hash: u64,
-    #[allow(dead_code)]
-    pub review_sig: u64,
     pub sunburst_rings: u8,
     pub treemap_depth: u8,
     pub treemap_mode: crate::settings::TreemapMode,
@@ -541,10 +538,6 @@ pub fn child_ids<'a>(ctx: &DrawCtx<'a>, id: NodeId) -> Cow<'a, [NodeId]> {
             })
             .collect(),
     )
-}
-
-pub fn review_sig(review: &[NodeId]) -> u64 {
-    crate::review::signature(review)
 }
 
 #[cfg(test)]
@@ -602,6 +595,9 @@ mod click_map_tests {
 
     #[test]
     fn ring_context_menu_survives_pointer_entering_popup_and_keeps_clicked_target() {
+        let _ui = crate::app::UI_GLOBALS_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let tree = sample();
         let ctx = egui::Context::default();
         let mut geom = None;
@@ -632,7 +628,6 @@ mod click_map_tests {
                                 mode: SizeMode::OnDisk,
                                 filter: &filter,
                                 filter_hash: filter.hash64(),
-                                review_sig: 0,
                                 sunburst_rings: 2,
                                 treemap_depth: 2,
                                 treemap_mode: crate::settings::TreemapMode::Squarify,

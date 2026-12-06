@@ -47,7 +47,7 @@ pub fn children_csv(tree: &SpaceTree, dir: NodeId, mode: SizeMode, limit: usize)
 /// Format largest files under `dir` as RFC-4180 CSV.
 pub fn largest_csv(tree: &SpaceTree, dir: NodeId, mode: SizeMode, limit: usize) -> String {
     let nodes: Vec<NodeId> = tree
-        .largest_files_bounded(dir, mode, limit.max(1), 50_000)
+        .largest_files_bounded(dir, mode, limit.max(1), usize::MAX)
         .into_iter()
         .filter(|&id| tree.try_node(id).is_some_and(|n| !n.synthetic))
         .collect();

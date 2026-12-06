@@ -55,7 +55,6 @@ pub fn draw(ui: &mut Ui, ctx: &mut DrawCtx<'_>) -> ViewAction {
         y: quantize_pos(rect.top()),
         w: quantize_px(rect.width()),
         h: quantize_px(rect.height()),
-        review_sig: 0,
         view_opts: (max_depth as u64) | (theme_bits() << 8),
     };
 

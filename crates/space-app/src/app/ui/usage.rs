@@ -923,7 +923,6 @@ impl SpaceApp {
         self.map_controls(ui);
         let map = ui.available_rect_before_wrap();
         let fhash = self.filter.hash64();
-        let review_sig = views::review_sig(&self.review);
 
         if let Some(tr) = &self.transition {
             if tr.done() {
@@ -955,7 +954,6 @@ impl SpaceApp {
                         mode: self.size_mode,
                         filter: &self.filter,
                         filter_hash: fhash,
-                        review_sig,
                         sunburst_rings: self.settings.sunburst_rings as u8,
                         treemap_depth: self.settings.treemap_depth as u8,
                         treemap_mode: self.settings.treemap_mode,

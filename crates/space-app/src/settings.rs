@@ -26,7 +26,7 @@ pub enum TreemapMode {
 pub struct FeatureFlags {
     pub show_percent_parent: bool,
     pub debounce_filter_ms: u64,
-    #[serde(default = "default_true", skip_serializing)]
+    #[serde(default = "default_true")]
     pub show_shortcuts_hint: bool,
     #[serde(default = "default_two_u8", skip_serializing)]
     pub sunburst_depth: u8,
@@ -282,5 +282,14 @@ mod tests {
         assert_eq!(parsed.byte_unit, ByteUnit::Binary);
         assert!(parsed.pinned_roots.is_empty());
         assert_eq!(parsed.scan_options().small_file_threshold, 512 * 1024);
+    }
+
+    #[test]
+    fn dismissed_map_hint_survives_save_and_load() {
+        let mut settings = AppSettings::default();
+        settings.flags.show_shortcuts_hint = false;
+        let json = serde_json::to_string(&settings).expect("serialize");
+        let parsed: AppSettings = serde_json::from_str(&json).expect("parse");
+        assert!(!parsed.flags.show_shortcuts_hint);
     }
 }

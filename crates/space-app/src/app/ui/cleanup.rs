@@ -144,6 +144,30 @@ impl SpaceApp {
                                 ui.add_space(S3);
                             }
 
+                            let (ro_count, ro_bytes) = self.junk.report_only_stats();
+                            if ro_count > 0 {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(crate::widgets::caption(crate::tr!(
+                                        "Listed only, never removed automatically: {} items · {}",
+                                        ro_count,
+                                        crate::i18n::bytes(ro_bytes)
+                                    )));
+                                    if ui
+                                        .add(secondary("Review in Rules"))
+                                        .on_hover_text(t(
+                                            "Open the Rules window to inspect list-only findings",
+                                        ))
+                                        .clicked()
+                                    {
+                                        // The Automatic section hides report-only rules.
+                                        self.rules.section = crate::rules_panel::Section::Manual;
+                                        self.rules.category = None;
+                                        open_rules = true;
+                                    }
+                                });
+                                ui.add_space(S3);
+                            }
+
                             if self.snapshots_card(ui) {
                                 open_tm = true;
                             }
@@ -151,6 +175,7 @@ impl SpaceApp {
                             let all_empty = !self.junk.loading
                                 && !self.downloads.loading
                                 && !self.junk.has_cleanable_items()
+                                && ro_count == 0
                                 && self.downloads.items().is_empty();
                             if all_empty {
                                 empty_state(

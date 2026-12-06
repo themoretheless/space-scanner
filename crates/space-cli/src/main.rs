@@ -541,9 +541,9 @@ fn main() {
                 SizeMode::OnDisk
             };
             let hits = if dirs {
-                tree.largest_dirs(tree.root, mode, limit)
+                tree.largest_dirs_bounded(tree.root, mode, limit, usize::MAX)
             } else {
-                tree.largest_files(tree.root, mode, limit)
+                tree.largest_files_bounded(tree.root, mode, limit, usize::MAX)
             };
             for (i, id) in hits.into_iter().enumerate() {
                 let Some(n) = tree.try_node(id) else {
@@ -575,7 +575,7 @@ fn main() {
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
             for (i, id) in tree
-                .oldest_large_files(tree.root, mode, min_size, limit)
+                .oldest_large_files_bounded(tree.root, mode, min_size, limit, usize::MAX)
                 .into_iter()
                 .enumerate()
             {
@@ -602,7 +602,8 @@ fn main() {
             } else {
                 SizeMode::OnDisk
             };
-            let groups = tree.duplicate_name_size(tree.root, mode, min_size, usize::MAX);
+            let groups =
+                tree.duplicate_name_size_bounded(tree.root, mode, min_size, usize::MAX, usize::MAX);
             let mut wasted_total = 0u64;
             for (i, group) in groups.iter().enumerate() {
                 let wasted = group.size.saturating_mul(group.nodes.len() as u64 - 1);
@@ -640,7 +641,7 @@ fn main() {
                 SizeMode::OnDisk
             };
             for (i, g) in tree
-                .group_by_ext(tree.root, mode, limit)
+                .group_by_ext_bounded(tree.root, mode, limit, usize::MAX)
                 .into_iter()
                 .enumerate()
             {

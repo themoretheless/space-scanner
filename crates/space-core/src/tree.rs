@@ -369,11 +369,23 @@ impl SpaceTree {
         min_bytes: u64,
         limit: usize,
     ) -> Vec<NodeId> {
+        self.oldest_large_files_bounded(id, mode, min_bytes, limit, 100_000)
+    }
+
+    /// [`Self::oldest_large_files`] with an explicit visit budget (`usize::MAX` = whole subtree).
+    pub fn oldest_large_files_bounded(
+        &self,
+        id: NodeId,
+        mode: SizeMode,
+        min_bytes: u64,
+        limit: usize,
+        max_visit: usize,
+    ) -> Vec<NodeId> {
         if limit == 0 {
             return Vec::new();
         }
         let mut files = Vec::new();
-        self.walk_descendants_bounded(id, 100_000, |child, node| {
+        self.walk_descendants_bounded(id, max_visit, |child, node| {
             if !node.is_dir
                 && !node.synthetic
                 && node.mtime_unix > 0
@@ -407,11 +419,23 @@ impl SpaceTree {
         min_bytes: u64,
         limit: usize,
     ) -> Vec<DuplicateGroup> {
+        self.duplicate_name_size_bounded(id, mode, min_bytes, limit, 100_000)
+    }
+
+    /// [`Self::duplicate_name_size`] with an explicit visit budget (`usize::MAX` = whole subtree).
+    pub fn duplicate_name_size_bounded(
+        &self,
+        id: NodeId,
+        mode: SizeMode,
+        min_bytes: u64,
+        limit: usize,
+        max_visit: usize,
+    ) -> Vec<DuplicateGroup> {
         if limit == 0 {
             return Vec::new();
         }
         let mut buckets: HashMap<(String, u64), Vec<NodeId>> = HashMap::new();
-        self.walk_descendants_bounded(id, 100_000, |child, node| {
+        self.walk_descendants_bounded(id, max_visit, |child, node| {
             let size = node.size(mode);
             if !node.is_dir && !node.synthetic && size >= min_bytes && size > 0 {
                 buckets
@@ -444,11 +468,22 @@ impl SpaceTree {
 
     /// Aggregate non-synthetic files under `id` by lowercase extension (`""` for none).
     pub fn group_by_ext(&self, id: NodeId, mode: SizeMode, limit: usize) -> Vec<ExtGroup> {
+        self.group_by_ext_bounded(id, mode, limit, 150_000)
+    }
+
+    /// [`Self::group_by_ext`] with an explicit visit budget (`usize::MAX` = whole subtree).
+    pub fn group_by_ext_bounded(
+        &self,
+        id: NodeId,
+        mode: SizeMode,
+        limit: usize,
+        max_visit: usize,
+    ) -> Vec<ExtGroup> {
         if limit == 0 {
             return Vec::new();
         }
         let mut map: HashMap<String, (u64, u64)> = HashMap::new();
-        self.walk_descendants_bounded(id, 150_000, |_child, node| {
+        self.walk_descendants_bounded(id, max_visit, |_child, node| {
             if !node.is_dir && !node.synthetic {
                 let ext = file_ext_lower(&node.name);
                 let entry = map.entry(ext).or_insert((0, 0));
@@ -1071,6 +1106,47 @@ mod tests {
         let mut oob = empty_tree();
         oob.node_mut(NodeId(0)).children.push(NodeId(77));
         assert!(oob.validate().is_err());
+    }
+
+    #[test]
+    fn unbounded_queries_reach_files_beyond_ui_visit_budget() {
+        let mut tree = empty_tree();
+        let root = tree.root;
+        let filler = add_node(&mut tree, root, node("filler", Some(root), true));
+        for i in 0..3 {
+            let mut f = node(&format!("f{i}.txt"), Some(filler), false);
+            f.allocated_size = 10;
+            f.mtime_unix = 1_000;
+            add_node(&mut tree, filler, f);
+        }
+        let late = add_node(&mut tree, root, node("late", Some(root), true));
+        let mut old = node("old.iso", Some(late), false);
+        old.allocated_size = 10;
+        old.mtime_unix = 1;
+        let old_id = add_node(&mut tree, late, old);
+        let mut dup = node("f0.txt", Some(late), false);
+        dup.allocated_size = 10;
+        dup.mtime_unix = 1_000;
+        add_node(&mut tree, late, dup);
+
+        // A budget of 3 stops before the `late` subtree.
+        assert!(!tree
+            .oldest_large_files_bounded(root, SizeMode::OnDisk, 1, 1, 3)
+            .contains(&old_id));
+        assert_eq!(
+            tree.oldest_large_files_bounded(root, SizeMode::OnDisk, 1, 1, usize::MAX),
+            vec![old_id]
+        );
+        assert!(tree
+            .duplicate_name_size_bounded(root, SizeMode::OnDisk, 1, 10, 3)
+            .is_empty());
+        assert_eq!(
+            tree.duplicate_name_size_bounded(root, SizeMode::OnDisk, 1, 10, usize::MAX)
+                .len(),
+            1
+        );
+        let exts = tree.group_by_ext_bounded(root, SizeMode::OnDisk, 10, usize::MAX);
+        assert!(exts.iter().any(|g| g.ext == "iso"));
     }
 
     #[test]

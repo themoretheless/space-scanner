@@ -345,6 +345,13 @@ impl JunkPanelState {
             .unwrap_or(0)
     }
 
+    /// `(count, bytes)` of listed-only findings that never enter the selection.
+    pub fn report_only_stats(&self) -> (usize, u64) {
+        self.report
+            .as_ref()
+            .map_or((0, 0), |r| (r.report_only_count, r.report_only_bytes))
+    }
+
     /// Return `(total_count, total_bytes, selected_count, selected_bytes)` for `group`.
     pub fn group_stats(&self, group: JunkGroup) -> (usize, u64, usize, u64) {
         let Some(report) = &self.report else {
@@ -458,9 +465,7 @@ struct JunkReport {
     safe_count: usize,
     review_bytes: u64,
     review_count: usize,
-    #[allow(dead_code)]
     report_only_bytes: u64,
-    #[allow(dead_code)]
     report_only_count: usize,
 }
 
@@ -1546,6 +1551,9 @@ mod tests {
 
     #[test]
     fn large_panel_scrolls_to_last_finding_and_keeps_row_selection() {
+        let _ui = crate::app::UI_GLOBALS_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut state = JunkPanelState::default();
         state.set_report(report(
             (0..2_000)
@@ -1863,6 +1871,9 @@ mod tests {
 
     #[test]
     fn finding_rows_align_size_and_path_columns() {
+        let _ui = crate::app::UI_GLOBALS_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let sizes = [309_u64, 52_664, 178_995, 3_082_813, 1_060_000];
         let ages = [Some(100), Some(500_000), None, Some(10_000), Some(1)];
         let findings: Vec<_> = sizes
