@@ -1,6 +1,6 @@
 //! Quick Clean: simple goal-oriented disk cleanup screen.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use eframe::egui::{self, Align, Layout, RichText};
 
@@ -13,7 +13,7 @@ use crate::junk_panel::{self, JunkGroup};
 use crate::theme::metrics::{S2, S3, S4};
 use crate::theme::type_scale;
 use crate::theme::{ACCENT, BG, BORDER, DANGER, MUTED, PANEL, TEXT};
-use crate::volumes::VolumeInfo;
+use crate::volumes;
 use crate::widgets::{caption, divider, empty_state, format_age, meter, page_column, secondary};
 
 impl SpaceApp {
@@ -219,7 +219,8 @@ impl SpaceApp {
         open_rules: &mut bool,
     ) {
         let mut cancel = false;
-        let primary_vol = primary_volume(&self.volumes);
+        let home = crate::downloads::user_folders().map(|(path, _)| path.as_path());
+        let primary_vol = volumes::home_volume(&self.volumes, home);
         let found_total = self
             .junk
             .total_cleanable_bytes()
@@ -239,7 +240,12 @@ impl SpaceApp {
                 if let Some(vol) = primary_vol {
                     ui.horizontal(|ui| {
                         icons::show(ui, Icon::Disk, 18.0, ACCENT());
-                        ui.label(RichText::new(&vol.name).size(type_scale::lead()).strong());
+                        let title = if vol.total == 0 && home == Some(vol.mount.as_path()) {
+                            t("Home folder")
+                        } else {
+                            &vol.name
+                        };
+                        ui.label(RichText::new(title).size(type_scale::lead()).strong());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if vol.total > 0 {
                                 ui.label(caption(crate::tr!(
@@ -577,26 +583,4 @@ impl SpaceApp {
             });
         open
     }
-}
-
-fn primary_volume(volumes: &[VolumeInfo]) -> Option<&VolumeInfo> {
-    if let Some(home) = std::env::var_os("HOME") {
-        let home_str = home.to_string_lossy();
-        // Prefer real mounted volumes (with `total > 0`) over the `$HOME` fast placeholder.
-        let home_path = Path::new(home_str.as_ref());
-        if let Some(v) = volumes
-            .iter()
-            .filter(|v| !v.offline && v.total > 0)
-            .filter(|v| {
-                home_path.starts_with(&v.mount) || v.mount == Path::new("/System/Volumes/Data")
-            })
-            .max_by_key(|v| v.mount.as_os_str().len())
-        {
-            return Some(v);
-        }
-    }
-    volumes
-        .iter()
-        .find(|v| !v.offline && v.total > 0)
-        .or_else(|| volumes.iter().find(|v| !v.offline))
 }

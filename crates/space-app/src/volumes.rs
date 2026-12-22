@@ -527,6 +527,33 @@ fn same_disk(a: &VolumeInfo, b: &VolumeInfo) -> bool {
     root_pair && a.total > 0 && a.total == b.total
 }
 
+/// Quick Clean can start with only the Home shortcut and unrelated cached mounts.
+/// Never show another disk's capacity while the home volume is still unknown.
+pub fn home_volume<'a>(volumes: &'a [VolumeInfo], home: Option<&Path>) -> Option<&'a VolumeInfo> {
+    let home = home.filter(|path| path.is_absolute());
+    volumes
+        .iter()
+        .filter(|v| v.mount.is_absolute())
+        .filter(|v| match home {
+            Some(path) => {
+                path.starts_with(&v.mount)
+                    || (cfg!(target_os = "macos") && v.mount == Path::new("/System/Volumes/Data"))
+            }
+            None => v.is_boot(),
+        })
+        .max_by_key(|v| {
+            // A measured mount beats a shortcut. A real enclosing mount wins over
+            // the boot aliases even when the Data alias has a longer path.
+            (
+                v.total > 0 || v.offline,
+                !v.is_boot(),
+                v.mount.components().count(),
+            )
+        })
+        // A disconnected share shadows its parent. It cannot lend its old capacity.
+        .filter(|v| !v.offline)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -578,6 +605,79 @@ mod tests {
         assert_eq!(output.stderr.len(), 8 * 1024 * 1024);
         assert!(output.stderr.iter().all(|&b| b == 0));
         assert_eq!(output.status.code(), Some(11));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn home_volume_never_borrows_capacity_while_loading() {
+        let home = Path::new("/Users/qa");
+        let unrelated = vol("Recovery", "/Volumes/Recovery", 800, 123);
+        let root = vol("/", "/", 0, 0);
+        let placeholder = vol("Home", "/Users/qa", 0, 0);
+        let startup = [root, unrelated.clone(), placeholder];
+        let chosen = home_volume(&startup, Some(home)).unwrap();
+        assert_eq!(chosen.mount, home);
+        assert_eq!((chosen.total, chosen.available), (0, 0));
+        assert!(home_volume(std::slice::from_ref(&unrelated), Some(home)).is_none());
+        assert!(home_volume(&[unrelated], None).is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn home_volume_prefers_nested_mounts_over_the_data_alias() {
+        let data = vol("System", "/System/Volumes/Data", 1000, 555);
+        let boot = vol("Boot", "/", 1000, 500);
+        let external = vol("USB", "/Volumes/A", 70, 21);
+        let share = vol("Share", "/Volumes/A/Team", 50, 4);
+        for list in [
+            [data.clone(), boot.clone(), external.clone(), share.clone()],
+            [share, external, boot, data],
+        ] {
+            for (home, expected) in [
+                ("/Volumes/A/Team/review", 4),
+                ("/Volumes/A/other", 21),
+                ("/Volumes/Another", 555),
+                ("/Users/qa", 555),
+                ("/System/Volumes/Data/Users/qa", 555),
+            ] {
+                assert_eq!(
+                    home_volume(&list, Some(Path::new(home))).unwrap().available,
+                    expected,
+                    "{home}"
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn home_volume_disconnected_share_shadows_boot() {
+        let mut share = vol("Team", "/work", 400, 200);
+        share.offline = true;
+        let list = [share, vol("Boot", "/", 100, 10)];
+        assert!(home_volume(&list, Some(Path::new("/work/user"))).is_none());
+        assert_eq!(
+            home_volume(&list, Some(Path::new("/worker")))
+                .unwrap()
+                .available,
+            10
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn home_volume_uses_the_profile_drive() {
+        let volumes = [
+            vol("Other", r"D:\", 900, 600),
+            vol("Profile", r"C:\", 300, 90),
+        ];
+        assert_eq!(
+            home_volume(&volumes, Some(Path::new(r"C:\Users\qa")))
+                .unwrap()
+                .available,
+            90
+        );
+        assert!(home_volume(&volumes, Some(Path::new(r"E:\Users\qa"))).is_none());
     }
 
     #[test]

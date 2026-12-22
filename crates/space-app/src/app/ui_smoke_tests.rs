@@ -4037,3 +4037,74 @@ fn cleanup_updates_live_totals_without_reannouncing_unrelated_scans() {
         assert_eq!(after, live_messages(&ctx, &mut app));
     }
 }
+
+#[test]
+fn quick_clean_only_paints_capacity_for_the_home_mount() {
+    let _ui = UI_GLOBALS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _restore = RestoreUiGlobals {
+        lang: i18n::get(),
+        high_contrast: theme::high_contrast(),
+        skin: theme::skin(),
+    };
+    let (home, _) = crate::downloads::user_folders().unwrap();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(760., 560.));
+    for lang in [Lang::En, Lang::Ru] {
+        i18n::set(lang);
+        let mut app = SpaceApp::test_instance(synthetic_tree());
+        app.mode = Mode::Clean;
+        app.volumes_loading = true;
+        let other = VolumeInfo {
+            name: "Unrelated disk".into(),
+            mount: home.join("unrelated"),
+            network: false,
+            external: true,
+            total: 900 << 20,
+            available: 600 << 20,
+            apfs_consumed: None,
+            offline: false,
+            snapshot_count: 0,
+        };
+        app.volumes = vec![
+            other.clone(),
+            VolumeInfo {
+                name: "Home".into(),
+                mount: home.clone(),
+                total: 0,
+                available: 0,
+                ..other
+            },
+        ];
+        let ctx = egui::Context::default();
+        step_ui(&ctx, &mut app, 760., 560.);
+        let draw = |app: &mut SpaceApp| ctx.run(Default::default(), |ctx| app.ui(ctx));
+        let before = draw(&mut app);
+        label_center(&before, "Home folder", screen);
+        let wrong = crate::tr!(
+            "{} free of {}",
+            i18n::bytes(600 << 20),
+            i18n::bytes(900 << 20)
+        );
+        for shape in &before.shapes {
+            if let egui::Shape::Text(text) = &shape.shape {
+                assert_ne!(text.galley.text(), "Unrelated disk");
+                assert_ne!(text.galley.text(), wrong);
+            }
+        }
+        app.volumes_loading = false;
+        let disk = &mut app.volumes[1];
+        disk.name = "Profile SSD".into();
+        disk.total = 100 << 20;
+        disk.available = 25 << 20;
+        let after = draw(&mut app);
+        label_center(&after, "Profile SSD", screen);
+        label_center(
+            &after,
+            &crate::tr!(
+                "{} free of {}",
+                i18n::bytes(25 << 20),
+                i18n::bytes(100 << 20)
+            ),
+            screen,
+        );
+    }
+}

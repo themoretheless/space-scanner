@@ -835,7 +835,7 @@ involved a child writing 384 KiB to stdout and 512 KiB to stderr. The
 [reader](../crates/space-app/src/volumes.rs#L14) now waits for activity
 on either stream and stops polling a stream at EOF. It caps each idle
 wait at 15 ms to recheck child exit and retains the five-second test
-deadline. The [new regression](../crates/space-app/src/volumes.rs#L567)
+deadline. The [new regression](../crates/space-app/src/volumes.rs#L594)
 also checks all 8 MiB of stderr when stdout has already closed.
 
 For this isolated test, two release binaries used the reader from `5d5ebad`
@@ -862,3 +862,47 @@ Both versions completed 16 pairs. The new reader finished sooner
 in all 16. The one-minute load ranged from 52.0 to 120.7 during the
 repeat. Requested buffer sizes apply to both ends of the socket. The
 operating system may adjust them.
+
+## Quick Clean volume selection (2026-12-22)
+
+With the [home volume fix](GOALS-2026-12-22.md#quick-clean-volume-selection),
+both lists arrived earlier in **16 of 16 warm pairs** against the original
+working tree. This compares the complete changes with the starting point.
+It does not isolate a speed change from the title correction. First-list
+timing remained mixed. The CLI took longer in nine pairs and used about
+3 MiB more peak memory in all 16.
+
+A restart interrupted a separate image-based series. All ten recorded
+launches from that series are excluded. The two complete series below
+used the same ordinary local APFS folder, without mounting an image or
+flushing caches. Neither series measures a cold disk. The fixture, Mac,
+release profile, nightly compiler, rule files and timing boundaries match
+the [previous comparison](#published-source-2026-12-22). Only the GUI
+builds contain the temporary timing hook.
+
+Each series excluded four priming launches, one per build and workload.
+The next 32 launches counted. Build order alternated in
+each block and reversed for the repeat. The repeat used nice +8. One-minute load was 196–209 in A and 36–39 in B.
+Compare within each series. Cells give medians and ranges. Paired change
+is the median of eight differences. Losses count higher values.
+
+| Metric | Series | Baseline | Candidate | Paired change | Losses / 8 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Scan ms | A | 34.98 (27.02–54.21) | 35.66 (29.07–39.28) | +0.16 | 4 |
+| Scan ms | B | 106.79 (85.49–126.25) | 105.32 (85.99–118.26) | +1.39 | 5 |
+| Scan RSS MiB | A | 5.72 (5.67–5.77) | 8.74 (8.69–8.80) | +3.02 | 8 |
+| Scan RSS MiB | B | 5.70 (5.66–5.77) | 8.68 (8.64–8.73) | +2.98 | 8 |
+| First list ms | A | 170.18 (159.00–185.59) | 168.22 (151.91–195.95) | -2.05 | 4 |
+| First list ms | B | 170.34 (136.28–237.22) | 160.20 (144.12–196.45) | -13.28 | 3 |
+| Both lists ms | A | 358.77 (331.61–419.63) | 261.29 (230.04–299.86) | -105.91 | 0 |
+| Both lists ms | B | 339.18 (311.01–378.01) | 238.13 (212.19–285.60) | -95.59 | 0 |
+| App RSS MiB | A | 159.50 (153.72–162.27) | 158.11 (154.67–160.84) | -1.97 | 2 |
+| App RSS MiB | B | 159.48 (158.73–160.47) | 158.46 (157.02–159.72) | -1.15 | 3 |
+
+Untimed exports after all 32 measured scans and four priming scans
+matched the new folder reference tree SHA-256
+`0579fa343742c7042e67e4ac2cfe87987ebcd90bce42c44582b37ba53457b829`.
+All 36 GUI launches returned 512 findings (2 MiB) and eight downloads
+(9,830,400 bytes) using 1,964 rules. Four separate untimed item reports
+on the earlier image matched the [per-file digest](#replication-after-platform-checks),
+including the checked findings and unchecked downloads.

@@ -37,6 +37,11 @@ fn mount_info(entry: &libc::statfs) -> Option<VolumeInfo> {
     }
     let name = mount.file_name()?.to_string_lossy().into_owned();
     let network = network_fs(&String::from_utf8_lossy(&bytes(&entry.f_fstypename)));
+    // The full local refresh only lists browsable disks. Including hidden
+    // system volumes here would turn them into disconnected disks on refresh.
+    if !network && entry.f_flags & libc::MNT_DONTBROWSE as u32 != 0 {
+        return None;
+    }
     let block = u64::from(entry.f_bsize);
     Some(VolumeInfo {
         mount,
@@ -118,6 +123,19 @@ mod tests {
             assert!(!network_fs(fs));
         }
     }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cached_local_disks_respect_the_no_browse_flag() {
+        // SAFETY: the kernel record contains only integers and arrays.
+        let mut record: libc::statfs = unsafe { std::mem::zeroed() };
+        for (slot, byte) in record.f_mntonname.iter_mut().zip(b"/Volumes/Recovery") {
+            *slot = *byte as libc::c_char;
+        }
+        assert_eq!(mount_info(&record).unwrap().name, "Recovery");
+        record.f_flags |= libc::MNT_DONTBROWSE as u32;
+        assert!(mount_info(&record).is_none());
+    }
+
     #[test]
     #[cfg(target_os = "macos")]
     fn network_volume_uses_cached_mount_path_and_capacity() {
