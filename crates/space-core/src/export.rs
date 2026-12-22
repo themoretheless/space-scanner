@@ -1,10 +1,13 @@
-//! Serialization helpers for CSV, TSV, JSON, and standalone SVG charts.
+//! Serialization helpers for CSV, TSV, JSON, HTML and standalone SVG charts.
+
+mod json;
+mod report;
+pub use json::{json_full, json_shallow, JsonScope, JSON_SCHEMA_VERSION};
+pub use report::{email_body, report_html, ReportLanguage};
 
 use std::fmt::Write as _;
 
-use serde::Serialize;
-
-use crate::format::format_bytes;
+use crate::format::{format_bytes, xml_escape};
 use crate::tree::{NodeId, SizeMode, SpaceTree};
 
 const PALETTE: &[&str] = &[
@@ -12,35 +15,10 @@ const PALETTE: &[&str] = &[
     "#1E8E3E", "#3949AB",
 ];
 
-#[derive(Serialize)]
-struct ShallowChildJson {
-    name: String,
-    is_dir: bool,
-    synthetic: bool,
-    size: u64,
-    apparent_size: u64,
-    allocated_size: u64,
-    file_count: u64,
-    mtime_unix: u64,
-    path: String,
-}
-
-#[derive(Serialize)]
-struct ShallowTreeJson<'a> {
-    root_path: &'a str,
-    dir_path: String,
-    size_mode: &'static str,
-    total_bytes: u64,
-    item_count: u64,
-    skipped_errors: u64,
-    skipped_roots: &'a [String],
-    children: Vec<ShallowChildJson>,
-}
-
 /// Format direct children of `dir` as RFC-4180 CSV (`limit == 0` includes all).
 pub fn children_csv(tree: &SpaceTree, dir: NodeId, mode: SizeMode, limit: usize) -> String {
     let cap = if limit == 0 { usize::MAX } else { limit };
-    let kids: Vec<NodeId> = tree.children(dir).iter().copied().take(cap).collect();
+    let kids = tree.top_children(dir, mode, cap);
     rows_csv(tree, &kids, mode)
 }
 
@@ -120,55 +98,6 @@ pub fn nodes_tsv(tree: &SpaceTree, nodes: &[NodeId], mode: SizeMode) -> String {
         );
     }
     out
-}
-
-/// Shallow JSON summary for `dir` and its top `limit` children.
-pub fn json_shallow(tree: &SpaceTree, dir: NodeId, mode: SizeMode, limit: usize) -> String {
-    let cap = if limit == 0 { usize::MAX } else { limit };
-    let total_bytes = tree.try_node(dir).map_or(0, |n| n.size(mode));
-    let children = tree
-        .children(dir)
-        .iter()
-        .copied()
-        .take(cap)
-        .filter_map(|cid| {
-            let n = tree.try_node(cid)?;
-            Some(ShallowChildJson {
-                name: n.name.clone(),
-                is_dir: n.is_dir,
-                synthetic: n.synthetic,
-                size: n.size(mode),
-                apparent_size: n.apparent_size,
-                allocated_size: n.allocated_size,
-                file_count: n.file_count,
-                mtime_unix: n.mtime_unix,
-                path: if n.synthetic {
-                    String::new()
-                } else {
-                    tree.path_string(cid)
-                },
-            })
-        })
-        .collect();
-    let doc = ShallowTreeJson {
-        root_path: &tree.root_path,
-        dir_path: tree.path_string(dir),
-        size_mode: match mode {
-            SizeMode::Apparent => "apparent",
-            SizeMode::OnDisk => "on-disk",
-        },
-        total_bytes,
-        item_count: tree.item_count,
-        skipped_errors: tree.skipped_errors,
-        skipped_roots: &tree.skipped_roots,
-        children,
-    };
-    serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".into())
-}
-
-/// Full serialized tree as pretty-printed JSON.
-pub fn json_full(tree: &SpaceTree) -> Result<String, serde_json::Error> {
-    serde_json::to_string_pretty(tree)
 }
 
 /// Render a standalone SVG sunburst diagram for `dir`.
@@ -363,28 +292,6 @@ fn tsv_clean(s: &str) -> String {
     }
 }
 
-fn xml_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        // Strip XML 1.0 illegal control characters and noncharacters.
-        if (c < '\x20' && !matches!(c, '\t' | '\n' | '\r'))
-            || c == '\x7F'
-            || matches!(c, '\u{FFFE}' | '\u{FFFF}')
-        {
-            continue;
-        }
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
 fn truncate_label(s: &str, max_chars: usize) -> String {
     let mut chars = s.chars();
     let taken: String = chars.by_ref().take(max_chars).collect();
@@ -414,6 +321,8 @@ mod tests {
                     file_count: 1,
                     is_dir: true,
                     synthetic: false,
+                    permission_denied: false,
+                    birthtime_unix: None,
                     mtime_unix: 10,
                     children: vec![dir],
                     parent: None,
@@ -425,6 +334,8 @@ mod tests {
                     file_count: 1,
                     is_dir: true,
                     synthetic: false,
+                    permission_denied: false,
+                    birthtime_unix: None,
                     mtime_unix: 20,
                     children: vec![file],
                     parent: Some(root),
@@ -436,6 +347,8 @@ mod tests {
                     file_count: 1,
                     is_dir: false,
                     synthetic: false,
+                    permission_denied: false,
+                    birthtime_unix: None,
                     mtime_unix: 30,
                     children: Vec::new(),
                     parent: Some(dir),
@@ -448,9 +361,109 @@ mod tests {
             hardlink_candidates: 0,
             hardlinks_deduped: 0,
             skipped_roots: Vec::new(),
+            volume_key: None,
+            max_depth: None,
+            include_hidden: None,
             raw_root_bytes: None,
             raw_names: std::collections::HashMap::new(),
         }
+    }
+
+    #[test]
+    fn json_reports_identify_their_schema_without_wrapping_tree_data() {
+        let tree = sample_tree();
+        for (kind, text) in [
+            ("tree", json_full(&tree).unwrap()),
+            (
+                "summary",
+                json_shallow(&tree, tree.root, SizeMode::OnDisk, 1),
+            ),
+        ] {
+            let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(doc["schema_version"], 1);
+            assert_eq!(doc["report_kind"], kind);
+            assert_eq!(doc["root_path"], tree.root_path);
+            if kind == "tree" {
+                assert!(doc["nodes"].is_array());
+                let decoded: SpaceTree = serde_json::from_str(&text).unwrap();
+                decoded.validate().unwrap();
+                assert_eq!(decoded.nodes.len(), tree.nodes.len());
+            } else {
+                assert!(doc["children"].is_array());
+            }
+        }
+        let internal = serde_json::to_value(tree).unwrap();
+        assert!(internal.get("schema_version").is_none());
+    }
+
+    #[test]
+    fn gzip_json_matches_uncompressed_summaries_and_trees_byte_for_byte() {
+        use flate2::read::GzDecoder;
+        use std::io::Read as _;
+        let tree = sample_tree();
+        for (scope, expected) in [
+            (JsonScope::Full, json_full(&tree).unwrap()),
+            (
+                JsonScope::Summary {
+                    dir: tree.root,
+                    mode: SizeMode::Apparent,
+                    limit: 1,
+                },
+                json_shallow(&tree, tree.root, SizeMode::Apparent, 1),
+            ),
+        ] {
+            let mut compressed = Vec::new();
+            scope.write(&tree, true, &mut compressed).unwrap();
+            let mut text = String::new();
+            GzDecoder::new(compressed.as_slice())
+                .read_to_string(&mut text)
+                .unwrap();
+            assert_eq!(text, expected);
+            let mut short = &mut [0_u8; 5][..];
+            assert!(scope.write(&tree, true, &mut short).is_err());
+            let tmp = tempfile::tempdir().unwrap();
+            let dest = tmp.path().join("tree.json.gz");
+            std::fs::write(&dest, b"old").unwrap();
+            scope.save(&tree, true, &dest).unwrap();
+            assert_eq!(std::fs::read(&dest).unwrap(), compressed);
+            assert!(scope.save(&tree, true, tmp.path()).is_err());
+            assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn email_body_omits_private_paths_and_calls_out_partial_data() {
+        let mut tree = sample_tree();
+        tree.skipped_errors = 2;
+        tree.skipped_roots.push("/private/journal".into());
+        let msg = email_body(&tree, NodeId(1), SizeMode::Apparent, ReportLanguage::En);
+        assert!(msg.contains("2 KiB") && msg.contains("incomplete"));
+        for sensitive in ["journal", "/tmp", "demo", "quoted", "big,"] {
+            assert!(!msg.contains(sensitive));
+        }
+        tree.skipped_errors = 0;
+        let ru = email_body(&tree, tree.root, SizeMode::OnDisk, ReportLanguage::Ru);
+        assert!(ru.contains("На диске") && ru.contains("4 KiB") && !ru.contains("неполное"));
+    }
+
+    #[test]
+    fn html_report_is_escaped_localized_and_folder_scoped() {
+        let mut tree = sample_tree();
+        tree.nodes[2].name = "</th><script>alert(1)</script>&\"".into();
+        tree.skipped_errors = 4;
+        tree.max_depth = Some(2);
+        let report = report_html(&tree, NodeId(1), SizeMode::OnDisk, 0, ReportLanguage::Ru);
+        assert!(report.starts_with("<!doctype html>") && report.contains("lang=\"ru\""));
+        assert!(report.contains("Неполное сканирование"));
+        assert!(report.contains("Ограничение глубины 2"));
+        assert!(report.contains("dir &quot;quoted&quot;"));
+        assert!(report.contains("&lt;script&gt;alert(1)&lt;/script&gt;&amp;&quot;"));
+        assert!(!report.contains("<script") && !report.contains("src=\""));
+        assert!(report.contains("4096 B") && report.contains("100.0%"));
+        let root = report_html(&tree, tree.root, SizeMode::Apparent, 1, ReportLanguage::En);
+        assert!(!root.contains("alert(1)") && root.contains("2048 B"));
+        let empty = report_html(&tree, NodeId(2), SizeMode::Apparent, 0, ReportLanguage::En);
+        assert!(empty.contains("No indexed items"));
     }
 
     #[test]

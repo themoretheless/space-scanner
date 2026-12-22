@@ -1,0 +1,26 @@
+* { box-sizing: border-box }
+body { margin: 0; background: #f6f7f9; color: #192735; font: 16px/1.45 system-ui, sans-serif; font-variant-numeric: tabular-nums }
+main { max-width: 920px; margin: auto; padding: clamp(16px, 5vw, 56px) }
+header, header strong { display: flex; align-items: center; gap: 10px }
+header { justify-content: space-between; flex-wrap: wrap; font-size: 14px; color: #445268 }
+header i { width: 22px; height: 22px; border-radius: 50%; border: 6px solid #1459a8; border-right-color: #e59828 }
+h1 { margin: 1.3em 0 0; font: bold clamp(26px, 5vw, 40px)/1.15 system-ui; letter-spacing: -.035em }
+.path { color: #415166; margin: .7em 0 2em; overflow-wrap: anywhere }
+dl { display: flex; gap: 20px 42px; flex-wrap: wrap; padding: 22px 0; border-block: 1px solid #cbd2dd }
+dt, small, footer { font-size: 14px; font-weight: normal; color: #4a5b6e }
+dd { font-size: 24px; font-weight: 650; margin: 0 }
+aside { padding: 14px; background: #fff0c7; border-left: 4px solid #b16c00 }
+table { border-collapse: collapse; width: 100%; text-align: right; margin: 2.4em 0 }
+caption { font-weight: 650; font-size: 20px; margin-bottom: 14px }
+th, td { padding: 12px 4px; border-bottom: 1px solid #dbe0e7 }
+tr { break-inside: avoid }
+caption, th:first-child { text-align: left }
+th { font-weight: 600; overflow-wrap: anywhere }
+thead th { font-size: 14px; color: #475b70 }
+td { white-space: nowrap }
+td:last-child { width: 34% }
+td span { display: inline-block; width: calc(100% - 5em); height: 8px; background: #dce3ec; border-radius: 3px; margin-right: 10px }
+td i { display: block; height: 100%; border-radius: 3px; background: #1667ae }
+small { display: block }
+@media (max-width: 560px) { td span { display: none } td:last-child { width: auto } table { font-size: 14px } }
+@media print { body { background: white } main { padding: 0 } header, dl, caption { break-after: avoid } }

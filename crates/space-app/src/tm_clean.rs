@@ -40,7 +40,7 @@ impl LocalSnapshot {
     }
 
     pub fn is_tm(&self) -> bool {
-        self.kind == SnapKind::TimeMachine
+        self.kind == SnapKind::TimeMachine && self.date.is_some()
     }
 }
 
@@ -81,14 +81,6 @@ pub fn list_local_snapshots() -> Vec<LocalSnapshot> {
     {
         Vec::new()
     }
-}
-
-/// Time Machine locals only.
-pub fn list_tm_locals() -> Vec<LocalSnapshot> {
-    list_local_snapshots()
-        .into_iter()
-        .filter(|s| s.is_tm())
-        .collect()
 }
 
 #[cfg(target_os = "macos")]
@@ -159,7 +151,7 @@ fn list_via_tmutil() -> Vec<LocalSnapshot> {
     snaps
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 fn classify_snapshot(name: String, purgeable: bool) -> LocalSnapshot {
     let kind = if name.contains("TimeMachine") {
         SnapKind::TimeMachine
@@ -171,7 +163,16 @@ fn classify_snapshot(name: String, purgeable: bool) -> LocalSnapshot {
     let date = name
         .strip_prefix("com.apple.TimeMachine.")
         .map(|rest| rest.strip_suffix(".local").unwrap_or(rest).to_string())
-        .filter(|d| d.len() >= 15 && d.chars().all(|c| c.is_ascii_digit() || c == '-'));
+        .filter(|d| {
+            d.len() == 17
+                && d.bytes().enumerate().all(|(i, b)| {
+                    if matches!(i, 4 | 7 | 10) {
+                        b == b'-'
+                    } else {
+                        b.is_ascii_digit()
+                    }
+                })
+        });
     LocalSnapshot {
         name,
         date,
@@ -221,67 +222,61 @@ fn short_name(name: &str) -> String {
     name.rsplit('.').next().unwrap_or(name).to_string()
 }
 
-/// Delete oldest TM local snapshots, keeping the `keep_newest` most recent.
-/// `keep_newest == 0` deletes every local Time Machine snapshot.
-pub fn delete_old_tm_locals(keep_newest: usize) -> CleanReport {
-    let snaps = list_tm_locals();
-    let before = snaps.len() as u32;
-    if snaps.len() <= keep_newest {
-        return CleanReport {
-            before,
-            deleted: 0,
-            kept: before,
-            errors: Vec::new(),
-        };
-    }
-    let mut errors = Vec::new();
-
-    #[cfg(target_os = "macos")]
-    let deleted = {
-        let cut = snaps.len() - keep_newest;
-        let mut deleted = 0u32;
-        for snap in snaps.iter().take(cut) {
-            let Some(date) = &snap.date else {
-                continue;
-            };
+/// Freeze the dates shown in the confirmation. Never thin the whole volume
+/// or re-enumerate the targets after the user decides.
+pub fn delete_old_tm_locals(
+    snaps: &[LocalSnapshot],
+    stop: &std::sync::atomic::AtomicBool,
+) -> CleanReport {
+    delete_confirmed(snaps, stop, |date| {
+        #[cfg(target_os = "macos")]
+        {
             let out = run_cmd_bounded(
                 "tmutil",
                 &["deletelocalsnapshots", date],
                 Duration::from_secs(20),
             );
             match out {
-                Ok(o) if o.status.success() => deleted += 1,
-                Ok(o) => {
-                    let err = String::from_utf8_lossy(&o.stderr);
-                    let msg = if err.trim().is_empty() {
-                        String::from_utf8_lossy(&o.stdout).trim().to_string()
-                    } else {
-                        err.trim().to_string()
-                    };
-                    errors.push(format!("{date}: {msg}"));
-                }
-                Err(e) => errors.push(format!("{date}: {e}")),
+                Ok(o) if o.status.success() => Ok(()),
+                Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+                Err(e) => Err(e.to_string()),
             }
         }
-        let _ = run_cmd_bounded(
-            "tmutil",
-            &[
-                "thinlocalsnapshots",
-                "/System/Volumes/Data",
-                "1000000000000",
-                "4",
-            ],
-            Duration::from_secs(25),
-        );
-        deleted
-    };
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = date;
+            Err("Time Machine cleanup is only available on macOS".to_string())
+        }
+    })
+}
 
-    #[cfg(not(target_os = "macos"))]
-    let deleted = {
-        errors.push("Time Machine cleanup is only available on macOS".into());
-        0u32
-    };
-
+fn delete_confirmed(
+    snaps: &[LocalSnapshot],
+    stop: &std::sync::atomic::AtomicBool,
+    mut remove: impl FnMut(&str) -> Result<(), String>,
+) -> CleanReport {
+    let mut dates: Vec<_> = snaps
+        .iter()
+        .filter(|s| s.is_tm())
+        .filter_map(|s| s.date.as_deref())
+        .collect();
+    dates.sort_unstable();
+    dates.dedup();
+    let before = dates.len() as u32;
+    if dates.len() > 1 {
+        dates.pop();
+    }
+    let mut errors = Vec::new();
+    let mut deleted = 0;
+    for date in dates {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+        match remove(date) {
+            Ok(()) => deleted += 1,
+            Err(err) => errors.push(format!("{date}: {err}")),
+        }
+    }
     let kept = before.saturating_sub(deleted);
     CleanReport {
         before,
@@ -289,4 +284,31 @@ pub fn delete_old_tm_locals(keep_newest: usize) -> CleanReport {
         kept,
         errors,
     }
+}
+
+#[test]
+fn snapshot_stop_never_touches_other_dates_or_the_newest() {
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let samples = [
+        "com.apple.TimeMachine.2026-12-21-100000.local",
+        "com.apple.os.update.12",
+        "com.apple.TimeMachine.2026-12-21-110000.local",
+        "com.apple.TimeMachine.2026-12-21-120000.local",
+        "com.apple.TimeMachine.-----------------",
+    ]
+    .map(|s| classify_snapshot(s.into(), true));
+    let mut calls = vec![];
+    let r = delete_confirmed(&samples, &stop, |date| {
+        calls.push(date.to_owned());
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    });
+    assert_eq!(calls, ["2026-12-21-100000"]);
+    assert_eq!((r.before, r.deleted, r.kept), (3, 1, 2));
+    stop.store(false, std::sync::atomic::Ordering::Relaxed);
+    let r = delete_confirmed(&samples, &stop, |date| {
+        assert_ne!(date, "2026-12-21-120000");
+        Ok(())
+    });
+    assert_eq!((r.before, r.deleted, r.kept), (3, 2, 1));
 }

@@ -91,17 +91,66 @@ fn report_missing(s: &str) {
     }
     let seen = SEEN.get_or_init(|| Mutex::new(BTreeSet::new()));
     if let Ok(mut seen) = seen.lock() {
-        if seen.insert(s.to_owned()) {
+        if s.len() <= 512 && seen.len() < 2048 && seen.insert(s.to_owned()) {
             eprintln!("i18n: missing {s:?}");
         }
     }
 }
 
-/// Translate `s`; returns it unchanged in English or when no translation exists.
+// Translate only known interface labels. A path containing a shortcut glyph
+// must survive intact. Build the two sets of platform key names just once.
+#[cfg(not(target_os = "macos"))]
+fn shortcut_labels() -> &'static HashMap<&'static str, [String; 2]> {
+    static LABELS: OnceLock<HashMap<&'static str, [String; 2]>> = OnceLock::new();
+    fn expand(text: &str) -> String {
+        text.replace("⌥⌘", "Ctrl+Alt+")
+            .replace("⌥ ", "Alt + ")
+            .replace("⌘-", "Ctrl+")
+            .replace("⌥-", "Alt+")
+            .replace("⇧-", "Shift+")
+            .replace('⌘', "Ctrl+")
+            .replace('⇧', "Shift+")
+            .replace('⌫', "Backspace")
+    }
+    LABELS.get_or_init(|| {
+        RU.iter()
+            .filter(|(en, _)| en.contains(['⌘', '⌥', '⇧', '⌫']))
+            .map(|&(en, ru)| (en, [expand(en), expand(ru)]))
+            .collect()
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn desktop_label(s: &str) -> &str {
+    match s {
+        "F11   ⌃⌘F" => "F11",
+        "Finder" => "Files",
+        "Show in Finder" | "Quick Look preview" => "Show in file manager",
+        "Open a folder, show a file in Finder, or confirm" => "Open a folder, reveal a file or confirm",
+        "Click to select · double-click Finder · ⌘-click Trash queue" => "Click to select · double-click to reveal · ⌘-click adds to review",
+        "Click to select · double-click to show in Finder · check box to queue" => "Click to select · double-click to reveal · check box to queue",
+        "Not in this scan — opened {} in Finder" => "Outside this scan · show {} in file manager",
+        "· Space is released after emptying Trash in Finder." => "· Emptying Trash may free space.",
+        "Items go to the macOS Trash and can be restored from there. Disk space is only released after you empty Trash in Finder." => "Items move to the system Trash. Emptying it may free disk space.",
+        "Bypass Trash and remove from disk immediately (⌥⌘⌫)" => "Bypass Trash and remove from disk immediately",
+        _ => s,
+    }
+}
+
+/// Localize a UI label and use the key names and actions available on this OS.
 pub fn t(s: &str) -> &str {
+    let lang = get();
+    #[cfg(not(target_os = "macos"))]
+    let s = desktop_label(s);
+    #[cfg(not(target_os = "macos"))]
+    if !s.is_ascii() {
+        if let Some(labels) = shortcut_labels().get(s) {
+            return &labels[lang as usize];
+        }
+    }
     // Nothing to do for English, for text without letters, or for text that is already
     // Russian (widgets translate their argument, callers may have done so too).
-    if get() == Lang::En
+    if lang == Lang::En
         || s.is_empty()
         || !s.chars().any(char::is_alphabetic)
         || s.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c))
@@ -147,7 +196,65 @@ macro_rules! tr {
 
 /// Sizes with the unit names and decimal separator of the interface language.
 pub fn bytes(n: u64) -> String {
-    bytes_in_unit(get(), byte_unit(), n)
+    thread_local! {
+        static LABELS:std::cell::RefCell<SizeLabels>=std::cell::RefCell::default();
+    }
+    LABELS.with_borrow_mut(|cache| cache.label(get(), byte_unit(), n))
+}
+
+// Repaints hit the same sizes across the map, selection, and basket. Bound
+// history even during a scan that reports a new count on every progress tick.
+#[derive(Default)]
+struct SizeLabels {
+    style: (Lang, crate::settings::ByteUnit),
+    labels: HashMap<u64, String>,
+    #[cfg(test)]
+    formats: usize,
+}
+impl SizeLabels {
+    const LIMIT: usize = 512;
+    fn label(&mut self, lang: Lang, unit: crate::settings::ByteUnit, n: u64) -> String {
+        if self.style != (lang, unit) {
+            self.labels.clear();
+            self.style = (lang, unit);
+        }
+        if let Some(text) = self.labels.get(&n) {
+            return text.clone();
+        }
+        if self.labels.len() == Self::LIMIT {
+            self.labels.clear()
+        }
+        #[cfg(test)]
+        {
+            self.formats += 1;
+        }
+        let text = bytes_in_unit(lang, unit, n);
+        self.labels.insert(n, text.clone());
+        text
+    }
+}
+
+#[test]
+fn stable_frames_reuse_labels_until_locale_or_units_change() {
+    use crate::settings::ByteUnit::*;
+    let mut labels = SizeLabels::default();
+    for _ in 0..60 {
+        for n in 1024..1144 {
+            labels.label(Lang::En, Binary, n);
+        }
+    }
+    assert_eq!(labels.formats, 120);
+    for (lang, unit) in [(Lang::Ru, Binary), (Lang::Ru, Si), (Lang::En, Si)] {
+        assert_eq!(
+            labels.label(lang, unit, 1024),
+            bytes_in_unit(lang, unit, 1024)
+        );
+    }
+    assert_eq!(labels.formats, 123);
+    for n in 0..4096 {
+        labels.label(Lang::En, Si, n);
+    }
+    assert!(labels.labels.len() <= SizeLabels::LIMIT);
 }
 
 #[cfg(test)]
@@ -221,27 +328,11 @@ fn date_ymd_in(lang: Lang, unix: u64) -> String {
     if unix == 0 {
         return "—".to_string();
     }
-    let days = (unix / 86_400) as i64;
-    let (y, m, d) = civil_from_days(days);
+    let (y, m, d) = space_core::utc_date(unix);
     match lang {
         Lang::En => format!("{y:04}-{m:02}-{d:02}"),
         Lang::Ru => format!("{d:02}.{m:02}.{y:04}"),
     }
-}
-
-/// Howard Hinnant's civil-from-days conversion (days since 1970-01-01).
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = y + i64::from(m <= 2);
-    (y, m as u32, d as u32)
 }
 
 /// "1 item" / "3 items" / «1 элемент» / «3 элемента» / «5 элементов».
@@ -260,6 +351,7 @@ fn count_in(lang: Lang, n: usize, noun: &str) -> String {
     let (one, few, many) = match noun {
         "item" => ("элемент", "элемента", "элементов"),
         "file" => ("файл", "файла", "файлов"),
+        "small file" => ("мелкий файл", "мелких файла", "мелких файлов"),
         "folder" => ("папка", "папки", "папок"),
         "snapshot" => ("снимок", "снимка", "снимков"),
         _ => (noun, noun, noun),
@@ -271,6 +363,18 @@ fn count_in(lang: Lang, n: usize, noun: &str) -> String {
         _ => many,
     };
     format!("{n} {word}")
+}
+
+/// Leave filesystem names and serialized indexes alone. Only the generated
+/// rollup caption depends on the UI language.
+pub fn node_label(node: &space_core::Node) -> std::borrow::Cow<'_, str> {
+    if node.permission_denied {
+        format!("{} · {}", node.name, t("Access denied")).into()
+    } else if node.synthetic {
+        format!("· {}", count(node.file_count as usize, "small file")).into()
+    } else {
+        node.name.as_str().into()
+    }
 }
 
 /// "3 h ago", "yesterday" and friends.
@@ -355,6 +459,10 @@ mod tests {
 
     #[test]
     fn russian_plurals_follow_the_rules() {
+        assert_eq!(count_in(Lang::En, 1, "small file"), "1 small file");
+        assert_eq!(count_in(Lang::Ru, 1, "small file"), "1 мелкий файл");
+        assert_eq!(count_in(Lang::Ru, 3, "small file"), "3 мелких файла");
+        assert_eq!(count_in(Lang::Ru, 12, "small file"), "12 мелких файлов");
         let forms = |n| count_in(Lang::Ru, n, "item");
         assert_eq!(forms(1), "1 элемент");
         assert_eq!(forms(2), "2 элемента");

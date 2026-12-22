@@ -375,6 +375,18 @@ fn expand_wildcard_segments(expanded: &Path) -> Vec<PathBuf> {
     current
 }
 
+fn local_entry(e: &walkdir::DirEntry) -> bool {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        !e.metadata().is_ok_and(|m| crate::cloud::is_placeholder(&m))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = e;
+        true
+    }
+}
+
 /// Resolve a rule path template (including segment wildcards like `JetBrains/CLion*`)
 /// to zero or more canonical, safety-checked roots.
 fn resolve_roots(
@@ -394,6 +406,12 @@ fn resolve_roots(
                 return Err(format!("{} (cannot normalize: {error})", cand.display()));
             }
         };
+        if root
+            .symlink_metadata()
+            .is_ok_and(|m| crate::cloud::is_placeholder(&m))
+        {
+            return Err(format!("{} (offline placeholder)", root.display()));
+        }
         if !is_safe_rule_root_normalized(&root) {
             return Err(format!("{} (blocked by safety)", root.display()));
         }
@@ -684,6 +702,10 @@ fn collect_grouped_project_root(
             Err(_) => continue,
         };
         let path = entry.path();
+        if entry.file_type().is_dir() && !local_entry(&entry) {
+            walker.skip_current_dir();
+            continue;
+        }
         progress.entries_seen = progress.entries_seen.saturating_add(1);
         if progress.entries_seen.is_multiple_of(64) {
             if opts.is_cancelled() {
@@ -890,9 +912,11 @@ fn dir_size_and_mtime(path: &Path) -> (u64, Option<u64>) {
     let total = WalkDir::new(path)
         .follow_links(false)
         .into_iter()
+        .filter_entry(|e| !e.file_type().is_dir() || local_entry(e))
         .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_file())
         .filter_map(|entry| entry.metadata().ok())
+        .filter(|meta| !crate::is_placeholder(meta))
         .fold(0u64, |total, metadata| {
             if let Ok(mtime) = metadata.modified() {
                 newest = Some(newest.map_or(mtime, |prev| prev.max(mtime)));
@@ -962,6 +986,10 @@ fn collect_under(
             Err(_) => continue,
         };
         let path = entry.path();
+        if entry.file_type().is_dir() && !local_entry(&entry) {
+            walker.skip_current_dir();
+            continue;
+        }
         progress.entries_seen = progress.entries_seen.saturating_add(1);
         if progress.entries_seen.is_multiple_of(64) {
             if opts.is_cancelled() {
@@ -1068,7 +1096,7 @@ fn consider_path(
 ) -> Option<Finding> {
     let meta = path.symlink_metadata().ok()?;
     // Do not follow symlinks for deletion candidates
-    if meta.file_type().is_symlink() {
+    if meta.file_type().is_symlink() || crate::cloud::is_placeholder(&meta) {
         return None;
     }
 
@@ -1159,6 +1187,7 @@ fn dir_stats(
     for entry in WalkDir::new(path)
         .follow_links(false)
         .into_iter()
+        .filter_entry(|e| !e.file_type().is_dir() || local_entry(e))
         .filter_map(|e| e.ok())
         .skip(1)
     {
@@ -1170,6 +1199,9 @@ fn dir_stats(
             progress.files_seen = progress.files_seen.saturating_add(1);
         }
         if let Ok(meta) = entry.metadata() {
+            if crate::is_placeholder(&meta) {
+                continue;
+            }
             if file_type.is_file() {
                 stats.bytes = stats.bytes.saturating_add(hardlinks.count_file(&meta));
             }

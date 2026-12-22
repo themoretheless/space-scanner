@@ -157,10 +157,40 @@ pub fn coalesce_nested_paths<T>(mut items: Vec<T>, path_of: impl Fn(&T) -> &Path
     coalesced
 }
 
+fn confirmed_missing(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Preserve input order and isolate locked entries from the platform batch.
+pub fn trash_paths_batch(paths: &[PathBuf]) -> Vec<Result<(), String>> {
+    let mut valid = Vec::new();
+    let mut outcomes: Vec<_> = paths
+        .iter()
+        .map(|path| {
+            let result = crate::check_removal_locks(path);
+            if result.is_ok() {
+                valid.push(path.clone());
+            }
+            result
+        })
+        .collect();
+    if !valid.is_empty() {
+        let mut moved = trash_unlocked(&valid).into_iter();
+        for result in &mut outcomes {
+            if result.is_ok() {
+                *result = moved
+                    .next()
+                    .unwrap_or_else(|| Err("missing Trash outcome".to_owned()));
+            }
+        }
+    }
+    outcomes
+}
+
 /// Move one batch with a single platform Trash operation. If the batch fails,
 /// retry remaining paths individually so one bad item does not block the rest.
 #[cfg(not(target_os = "macos"))]
-pub fn trash_paths_batch(paths: &[PathBuf]) -> Vec<Result<(), String>> {
+fn trash_unlocked(paths: &[PathBuf]) -> Vec<Result<(), String>> {
     if paths.is_empty() {
         return Vec::new();
     }
@@ -171,7 +201,7 @@ pub fn trash_paths_batch(paths: &[PathBuf]) -> Vec<Result<(), String>> {
             .map(|path| {
                 // A platform batch may have moved some entries before reporting
                 // an error. Missing now means that entry completed successfully.
-                if std::fs::symlink_metadata(path).is_err() {
+                if confirmed_missing(path) {
                     Ok(())
                 } else {
                     trash::delete(path).map_err(|e| e.to_string())
@@ -186,7 +216,7 @@ pub fn trash_paths_batch(paths: &[PathBuf]) -> Vec<Result<(), String>> {
 /// through a NUL-delimited manifest instead; the AppleScript and argv stay
 /// constant-size and Finder still receives one delete operation.
 #[cfg(target_os = "macos")]
-pub fn trash_paths_batch(paths: &[PathBuf]) -> Vec<Result<(), String>> {
+fn trash_unlocked(paths: &[PathBuf]) -> Vec<Result<(), String>> {
     use std::collections::HashMap;
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
@@ -270,9 +300,7 @@ pub fn trash_paths_batch(paths: &[PathBuf]) -> Vec<Result<(), String>> {
             }
             let stderr_note = String::from_utf8_lossy(&output.stderr).trim().to_string();
             for (manifest_pos, &orig_index) in valid_indices.iter().enumerate() {
-                if outcomes[orig_index].is_ok()
-                    && std::fs::symlink_metadata(&resolved_paths[orig_index]).is_ok()
-                {
+                if outcomes[orig_index].is_ok() && !confirmed_missing(&resolved_paths[orig_index]) {
                     let msg = if let Some(reason) = item_errors.get(&manifest_pos) {
                         format!("Finder Trash operation failed: {reason}")
                     } else if !stderr_note.is_empty() {
@@ -292,7 +320,7 @@ pub fn trash_paths_batch(paths: &[PathBuf]) -> Vec<Result<(), String>> {
         Err(error) => format!("start Finder Trash operation: {error}"),
     };
     for (index, path) in resolved_paths.iter().enumerate() {
-        if outcomes[index].is_ok() && std::fs::symlink_metadata(path).is_ok() {
+        if outcomes[index].is_ok() && !confirmed_missing(path) {
             outcomes[index] = Err(error.clone());
         }
     }
@@ -452,10 +480,15 @@ pub fn revalidate_path(
     min_age_days: u64,
     allow_top_symlink: bool,
 ) -> std::result::Result<bool, String> {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return Ok(false);
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("cannot inspect item: {e}")),
     };
     // A symlink swapped in since the scan would make the delete follow it.
+    if crate::cloud::is_placeholder(&meta) {
+        return Err("refused: offline cloud placeholder".into());
+    }
     if meta.file_type().is_symlink() {
         if !allow_top_symlink {
             return Err("refused: path is now a symlink".into());
@@ -480,7 +513,15 @@ pub fn revalidate_path(
     if min_age_days > 0 && !crate::safety::is_old_enough(path, min_age_days) {
         return Err("skipped: modified since the scan".into());
     }
+    crate::locks::check_entry(path, &meta)?;
     Ok(true)
+}
+
+#[test]
+fn revalidation_reports_metadata_errors_instead_of_counting_them_as_gone() {
+    let invalid = Path::new("invalid\0path");
+    assert!(!confirmed_missing(invalid));
+    assert!(revalidate_path(invalid, false, None, 0, false).is_err());
 }
 
 fn record_deleted(
@@ -534,6 +575,22 @@ pub fn permanent_delete_fast(path: &Path) -> std::result::Result<DeleteStats, St
 pub fn delete_candidates_permanently_with_progress(
     candidates: &[DeleteCandidate],
     initial_progress: CleanProgress,
+    on_progress: impl FnMut(CleanProgress),
+) -> Vec<std::result::Result<DeleteStats, String>> {
+    delete_candidates_until_cancelled(
+        candidates,
+        initial_progress,
+        &AtomicBool::new(false),
+        on_progress,
+    )
+}
+
+/// Finish the active candidate. The returned prefix corresponds exactly to the
+/// inputs attempted, so a caller never removes unprocessed paths from review.
+pub fn delete_candidates_until_cancelled(
+    candidates: &[DeleteCandidate],
+    initial_progress: CleanProgress,
+    cancel: &AtomicBool,
     mut on_progress: impl FnMut(CleanProgress),
 ) -> Vec<std::result::Result<DeleteStats, String>> {
     if candidates.is_empty() {
@@ -559,6 +616,9 @@ pub fn delete_candidates_permanently_with_progress(
             current_path: None,
         };
         for candidate in candidates {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
             progress.current_path = candidate.path.clone();
             let outcome = permanent_delete_with_counters(&candidate.path, &no_live);
             match &outcome {
@@ -649,6 +709,7 @@ pub fn delete_candidates_permanently_with_progress(
             };
             let results: Vec<std::result::Result<DeleteStats, String>> = candidates
                 .iter()
+                .take_while(|_| !cancel.load(Ordering::Relaxed))
                 .map(|candidate| {
                     set_current_path(current_path_ref, &candidate.path);
                     if let Ok(mut st) = byte_state_ref.lock() {
@@ -773,6 +834,7 @@ fn permanent_delete_with_counters(
         }
         Err(e) => return Err(format!("stat {}: {e}", path.display())),
     };
+    crate::locks::check_tree(path, &meta)?;
     let ft = meta.file_type();
     if ft.is_dir() {
         #[cfg(unix)]
@@ -839,10 +901,7 @@ fn unix_delete_dir_fast(
             ));
             let cur_ok = std::fs::symlink_metadata(root)
                 .is_ok_and(|m| m.file_type().is_dir() && (m.dev(), m.ino()) == expected_id);
-            if cur_ok
-                && std::fs::symlink_metadata(&staged).is_err()
-                && std::fs::rename(root, &staged).is_ok()
-            {
+            if cur_ok && confirmed_missing(&staged) && std::fs::rename(root, &staged).is_ok() {
                 if let Ok(m) = std::fs::symlink_metadata(&staged) {
                     if m.file_type().is_dir() && (m.dev(), m.ino()) == expected_id {
                         (staged, true)
@@ -882,7 +941,7 @@ fn unix_delete_dir_fast(
     if let Some(err) = first_error.into_inner().unwrap_or_else(|p| p.into_inner()) {
         if renamed
             && std::fs::symlink_metadata(&target).is_ok_and(|m| (m.dev(), m.ino()) == expected_id)
-            && std::fs::symlink_metadata(root).is_err()
+            && confirmed_missing(root)
         {
             let _ = std::fs::rename(&target, root);
         }
@@ -1536,7 +1595,14 @@ fn ensure_writable_entry(path: &Path) {
     ensure_writable_mode(path, 0o200, None);
 }
 
-fn ensure_writable_mode(path: &Path, unix_mask: u32, expected_id: Option<(u64, u64)>) {
+// mode_t is narrower on Darwin than on Linux. Keep the mask and the
+// fstat/fchmod values in the platform's own type throughout.
+#[cfg(unix)]
+type FileMode = libc::mode_t;
+#[cfg(not(unix))]
+type FileMode = u32;
+
+fn ensure_writable_mode(path: &Path, unix_mask: FileMode, expected_id: Option<(u64, u64)>) {
     #[cfg(unix)]
     {
         use std::ffi::CString;
@@ -1561,11 +1627,11 @@ fn ensure_writable_mode(path: &Path, unix_mask: u32, expected_id: Option<(u64, u
                 .map(|exp| stat_dev_ino(&st) == exp)
                 .unwrap_or(true);
             if id_ok && (st.st_mode & libc::S_IFMT) != libc::S_IFLNK {
-                let mode = st.st_mode as u32;
+                let mode = st.st_mode;
                 let needed = mode | unix_mask;
                 if needed != mode {
                     unsafe {
-                        libc::fchmod(fd, needed as libc::mode_t);
+                        libc::fchmod(fd, needed);
                     }
                 }
             }

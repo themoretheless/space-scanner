@@ -323,7 +323,7 @@ pub fn draw(
                 crate::i18n::count(summary.host, "rule"),
                 summary.host - summary.enabled,
             ))
-            .size(12.0)
+            .size(crate::theme::type_scale::caption())
             .color(MUTED()),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -567,7 +567,7 @@ pub fn draw(
                     );
                     ui.label(
                         RichText::new(format!("({})", page.total))
-                            .size(12.0)
+                            .size(crate::theme::type_scale::caption())
                             .color(MUTED()),
                     );
                     let current = cats
@@ -577,7 +577,7 @@ pub fn draw(
                         let title = category_title(&cat.name);
                         ui.label(
                             RichText::new(format!("· {}", t(&title)))
-                                .size(12.0)
+                                .size(crate::theme::type_scale::caption())
                                 .color(ACCENT()),
                         );
                         if !manual && cat.enabled > 0 && cat.enabled < cat.total {
@@ -587,7 +587,7 @@ pub fn draw(
                                     cat.enabled,
                                     cat.total
                                 ))
-                                .size(12.0)
+                                .size(crate::theme::type_scale::caption())
                                 .color(ACCENT()),
                             );
                         }
@@ -666,7 +666,7 @@ pub fn draw(
         if state.dirty && state.error.is_none() {
             ui.label(
                 RichText::new(t("Saved"))
-                    .size(theme::type_scale::CAPTION)
+                    .size(theme::type_scale::caption())
                     .color(MUTED()),
             );
         }
@@ -755,7 +755,7 @@ fn draw_rule_row(
                 let action_w = widgets::text_width(
                     ui,
                     t(if locked { "Remove manually…" } else { "Reset" }),
-                    egui::FontId::proportional(theme::type_scale::BODY),
+                    egui::FontId::proportional(theme::type_scale::body()),
                 ) + 24.0;
                 let size_w = if found > 0 { 80.0 } else { 0.0 };
                 let text_w = (ui.available_width() - action_w - size_w - 10.0).max(80.0);
@@ -763,14 +763,14 @@ fn draw_rule_row(
                     ui.set_width(text_w);
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.add(
-                        egui::Label::new(RichText::new(&row.name).size(14.0).strong().color(color))
+                        egui::Label::new(RichText::new(&row.name).size(crate::theme::type_scale::body()).strong().color(color))
                             .truncate(),
                     )
                     .on_hover_text(&row.name);
                     if !row.description.is_empty() {
                         ui.add(
                             egui::Label::new(
-                                RichText::new(&row.description).size(12.0).color(MUTED()),
+                                RichText::new(&row.description).size(crate::theme::type_scale::caption()).color(MUTED()),
                             )
                             .truncate(),
                         )
@@ -785,7 +785,7 @@ fn draw_rule_row(
                         ui.add(
                             egui::Label::new(
                                 RichText::new(format!("{p}{more}"))
-                                    .size(theme::type_scale::CAPTION)
+                                    .size(theme::type_scale::caption())
                                     .monospace()
                                     .color(MUTED()),
                             )
@@ -811,7 +811,7 @@ fn draw_rule_row(
                         for tag in row.tags.iter().take(4) {
                             let chip = egui::Label::new(
                                 RichText::new(format!("#{tag}"))
-                                    .size(theme::type_scale::CAPTION)
+                                    .size(theme::type_scale::caption())
                                     .color(MUTED()),
                             )
                             .sense(egui::Sense::click());
@@ -921,14 +921,18 @@ fn side_row(
         rect.right() - 8.0
     };
     if !detail.is_empty() {
-        let g = p.layout_no_wrap(detail.to_owned(), egui::FontId::proportional(12.0), MUTED());
+        let g = p.layout_no_wrap(
+            detail.to_owned(),
+            egui::FontId::proportional(crate::theme::type_scale::caption()),
+            MUTED(),
+        );
         let at = egui::pos2(right - g.size().x, rect.center().y - g.size().y / 2.0);
         right = at.x - 8.0;
         p.galley(at, g, MUTED());
     }
     let mut job = egui::text::LayoutJob::simple_singleline(
         label.to_owned(),
-        egui::FontId::proportional(13.0),
+        egui::FontId::proportional(crate::theme::type_scale::mono()),
         if selected { ACCENT() } else { TEXT() },
     );
     job.wrap = egui::text::TextWrapping::truncate_at_width((right - rect.left() - 8.0).max(24.0));

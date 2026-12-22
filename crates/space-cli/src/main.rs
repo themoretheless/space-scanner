@@ -7,19 +7,40 @@ mod browsers_scenario;
 mod docker_scenario;
 mod heavy_caches_scenario;
 mod scenario_common;
+mod terminal;
 mod toolchains_scenario;
 mod vm_scenario;
 
 use clap::{Args, Parser, Subcommand};
 use space_clean::{
     clean, coalesce_nested_paths, delete_candidates_permanently_with_progress, revalidate_path,
-    scan_rules, trash_paths_batch, CleanProgress, DeleteCandidate, RuleFilter, RuleManager,
-    RulePrefs, ScanOptions, TRASH_BATCH_SIZE,
+    scan_rules, scan_rules_with_progress, trash_paths_batch, CleanProgress, DeleteCandidate,
+    RuleFilter, RuleManager, RulePrefs, ScanOptions, TRASH_BATCH_SIZE,
 };
 use space_core::{
-    export, format_bytes, scan_path_with_options, CacheStore, FindQuery, NodeId,
+    export, format_bytes, scan_path_with_options, CacheStore, FindQuery,
     ScanOptions as CoreScanOptions, SizeMode, SpaceTree,
 };
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum ProfileArg {
+    /// Skip hidden entries and group files below 4 MiB.
+    Quick,
+    /// Include hidden entries and group files below 512 KiB (default).
+    Full,
+    /// List each file individually, including hidden entries.
+    Deep,
+}
+
+impl From<ProfileArg> for space_core::ScanProfile {
+    fn from(value: ProfileArg) -> Self {
+        match value {
+            ProfileArg::Quick => Self::Quick,
+            ProfileArg::Full => Self::Full,
+            ProfileArg::Deep => Self::Deep,
+        }
+    }
+}
 
 #[derive(Parser)]
 #[command(
@@ -34,16 +55,31 @@ struct Cli {
     /// Index cache directory (default: per-user cache; also SPACE_CACHE_DIR)
     #[arg(long, global = true, value_name = "DIR")]
     cache_dir: Option<PathBuf>,
+    /// Scan profile for index commands. Explicit thresholds override the preset.
+    #[arg(long, global = true, value_enum, default_value = "full")]
+    profile: ProfileArg,
+    /// Keep directory listings for interrupted scans and resume them on retry.
+    #[arg(long, global = true)]
+    checkpoint: bool,
+    /// Restrict index traversal to N levels below the root (0 = root only).
+    #[arg(long, global = true, value_name = "N")]
+    depth: Option<u16>,
     /// Files smaller than this are aggregated per folder when scanning
     /// (bytes, or 10K / 5M; default 512K). Non-default values bypass the cache.
     #[arg(long, global = true, value_parser = parse_size, value_name = "SIZE")]
     small_file_threshold: Option<u64>,
+    /// zstd compression for new indexes (1 fast to 9 compact)
+    #[arg(long,global=true,default_value_t=CacheStore::DEFAULT_LEVEL,value_parser=clap::value_parser!(u8).range(1..=9))]
+    cache_level: u8,
     /// Scan worker threads (default: automatic)
     #[arg(long, global = true, value_name = "N")]
     threads: Option<usize>,
-    /// Skip directories whose path or name matches (repeatable; bypasses cache)
+    /// Skip a name at any depth or a path under the root (repeatable, bypasses cache)
     #[arg(long, global = true, value_name = "PATTERN")]
     exclude: Vec<String>,
+    /// Skip matching names or root-relative globs, e.g. '*.tmp' or 'src/**/build'
+    #[arg(long, global = true, value_name = "GLOB")]
+    exclude_glob: Vec<String>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -55,11 +91,17 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ScenarioCmd,
     },
-    /// Index a path and save to cache
-    Scan { path: PathBuf },
+    /// Index a path. Custom exclusions or thresholds bypass the default cache
+    Scan {
+        path: PathBuf,
+        #[command(flatten)]
+        size: SizeArgs,
+    },
     /// List children of a path from cache (or scan if missing)
     Ls {
         path: PathBuf,
+        #[command(flatten)]
+        size: SizeArgs,
         #[arg(long, default_value_t = 20)]
         limit: usize,
         #[arg(long)]
@@ -68,8 +110,8 @@ enum Cmd {
     /// Show total size for a path from cache
     Du {
         path: PathBuf,
-        #[arg(long)]
-        apparent: bool,
+        #[command(flatten)]
+        size: SizeArgs,
         #[arg(long)]
         force: bool,
     },
@@ -83,7 +125,7 @@ enum Cmd {
     Dupes(DupesArgs),
     /// Totals grouped by file extension
     Exts(ExtsArgs),
-    /// Export a scanned tree as json, json-full, csv, largest-csv, tsv, or svg
+    /// Export a scanned tree as json, json-full, html, csv, largest-csv, tsv, or svg
     Export(ExportArgs),
     /// Inspect or clear on-disk scan cache
     Cache {
@@ -145,6 +187,25 @@ enum Cmd {
 }
 
 #[derive(Args)]
+struct SizeArgs {
+    /// Count allocated disk space (default)
+    #[arg(long, conflicts_with = "apparent")]
+    on_disk: bool,
+    /// Count logical file sizes
+    #[arg(long)]
+    apparent: bool,
+}
+impl SizeArgs {
+    fn mode(&self) -> SizeMode {
+        if self.apparent {
+            SizeMode::Apparent
+        } else {
+            SizeMode::OnDisk
+        }
+    }
+}
+
+#[derive(Args)]
 struct FindArgs {
     path: PathBuf,
     #[arg(short = 'q', long)]
@@ -165,8 +226,8 @@ struct FindArgs {
     min_age: Option<u64>,
     #[arg(long, default_value_t = 50)]
     limit: usize,
-    #[arg(long)]
-    apparent: bool,
+    #[command(flatten)]
+    size: SizeArgs,
     #[arg(long)]
     force: bool,
 }
@@ -178,8 +239,8 @@ struct LargestArgs {
     limit: usize,
     #[arg(long)]
     dirs: bool,
-    #[arg(long)]
-    apparent: bool,
+    #[command(flatten)]
+    size: SizeArgs,
     #[arg(long)]
     force: bool,
 }
@@ -192,8 +253,8 @@ struct OldestArgs {
     min_size: u64,
     #[arg(long, default_value_t = 20)]
     limit: usize,
-    #[arg(long)]
-    apparent: bool,
+    #[command(flatten)]
+    size: SizeArgs,
     #[arg(long)]
     force: bool,
 }
@@ -207,8 +268,8 @@ struct DupesArgs {
     /// Maximum number of groups to print
     #[arg(long, default_value_t = 20)]
     limit: usize,
-    #[arg(long)]
-    apparent: bool,
+    #[command(flatten)]
+    size: SizeArgs,
     #[arg(long)]
     force: bool,
 }
@@ -218,8 +279,8 @@ struct ExtsArgs {
     path: PathBuf,
     #[arg(long, default_value_t = 30)]
     limit: usize,
-    #[arg(long)]
-    apparent: bool,
+    #[command(flatten)]
+    size: SizeArgs,
     #[arg(long)]
     force: bool,
 }
@@ -227,14 +288,18 @@ struct ExtsArgs {
 #[derive(Args)]
 struct ExportArgs {
     path: PathBuf,
+    /// Compress a JSON summary or full tree. Use -o or pipe stdout to a file.
+    #[arg(long)]
+    gzip: bool,
+    /// Report format (json, json-full, json.gz, json-full.gz, html, csv, largest-csv, tsv or svg).
     #[arg(long, default_value = "json")]
     format: String,
     #[arg(short = 'o', long)]
     out: Option<PathBuf>,
     #[arg(long, default_value_t = 100)]
     limit: usize,
-    #[arg(long)]
-    apparent: bool,
+    #[command(flatten)]
+    size: SizeArgs,
     #[arg(long)]
     force: bool,
 }
@@ -318,8 +383,11 @@ enum ScenarioCmd {
 enum CacheCmd {
     /// List cached scan roots
     Ls,
+    /// Remove just the saved index for PATH. Never touches the scanned files.
+    Rm { path: PathBuf },
     /// Remove cached entry for a path or wipe all with --all
     Clear {
+        #[arg(conflicts_with = "all")]
         path: Option<PathBuf>,
         #[arg(long)]
         all: bool,
@@ -427,55 +495,62 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        Cmd::Scan { path } => {
-            let tree = scan_blocking(&path, &ctx.scan);
-            let cache = ctx.open_cache();
-            if let Err(e) = cache.save(&tree) {
-                exit_err(format!("save cache: {e}"));
-            }
+        Cmd::Scan { path, size } => {
+            let tree = ctx.scan_now(&path);
+            let status = if ctx.options_affect_tree() {
+                "cache bypassed (custom scan options)"
+            } else {
+                if let Err(e) = ctx.open_cache().save(&tree) {
+                    exit_err(format!("save cache: {e}"));
+                }
+                "cache saved"
+            };
             println!(
-                "Indexed {} · {} items · cache saved",
-                format_bytes(tree.total_size()),
+                "Indexed {} · {} items · {status}",
+                terminal::size(tree.total_size_mode(size.mode())),
                 tree.item_count
             );
         }
-        Cmd::Ls { path, limit, force } => {
+        Cmd::Ls {
+            path,
+            limit,
+            force,
+            size,
+        } => {
             let tree = ctx.load_or_scan(&path, force);
-            let mode = SizeMode::OnDisk;
-            let kids = tree.children(tree.root);
-            for (i, &id) in kids.iter().take(limit).enumerate() {
+            let mode = size.mode();
+            let kids = tree.top_children(tree.root, mode, limit);
+            for (i, &id) in kids.iter().enumerate() {
                 let Some(n) = tree.try_node(id) else {
                     continue;
                 };
-                let mark = if n.is_dir { "/" } else { "" };
+                let mark = if n.permission_denied {
+                    "/ [access denied]"
+                } else if n.is_dir {
+                    "/"
+                } else {
+                    ""
+                };
                 println!(
                     "{:>2}. {:>10}  {}{}",
                     i + 1,
-                    format_bytes(n.size(mode)),
-                    n.name,
+                    terminal::size(n.size(mode)),
+                    terminal::label(&n.name),
                     mark
                 );
             }
         }
-        Cmd::Du {
-            path,
-            apparent,
-            force,
-        } => {
+        Cmd::Du { path, size, force } => {
             let tree = ctx.load_or_scan(&path, force);
-            let mode = if apparent {
-                SizeMode::Apparent
-            } else {
-                SizeMode::OnDisk
-            };
-            let root = NodeId(0);
+            let mode = size.mode();
+            let root = tree.root;
             let n = tree.node(root);
             println!(
                 "{}\t{}\t{} files\t{}",
-                format_bytes(n.size(mode)),
-                if apparent { "apparent" } else { "on-disk" },
+                terminal::size(n.size(mode)),
+                if size.apparent { "apparent" } else { "on-disk" },
                 n.file_count,
-                tree.root_path
+                terminal::label(&tree.root_path)
             );
         }
         Cmd::Find(FindArgs {
@@ -489,15 +564,11 @@ fn main() {
             files,
             min_age,
             limit,
-            apparent,
+            size,
             force,
         }) => {
             let tree = ctx.load_or_scan(&path, force);
-            let mode = if apparent {
-                SizeMode::Apparent
-            } else {
-                SizeMode::OnDisk
-            };
+            let mode = size.mode();
             let q = FindQuery {
                 name_pattern: query,
                 use_regex: regex,
@@ -522,8 +593,8 @@ fn main() {
                 };
                 println!(
                     "{:>10}  {}",
-                    format_bytes(n.size(mode)),
-                    tree.path_string(id)
+                    terminal::size(n.size(mode)),
+                    terminal::label(&tree.path_string(id))
                 );
             }
         }
@@ -531,15 +602,11 @@ fn main() {
             path,
             limit,
             dirs,
-            apparent,
+            size,
             force,
         }) => {
             let tree = ctx.load_or_scan(&path, force);
-            let mode = if apparent {
-                SizeMode::Apparent
-            } else {
-                SizeMode::OnDisk
-            };
+            let mode = size.mode();
             let hits = if dirs {
                 tree.largest_dirs_bounded(tree.root, mode, limit, usize::MAX)
             } else {
@@ -552,8 +619,8 @@ fn main() {
                 println!(
                     "{:>2}. {:>10}  {}",
                     i + 1,
-                    format_bytes(n.size(mode)),
-                    tree.path_string(id)
+                    terminal::size(n.size(mode)),
+                    terminal::label(&tree.path_string(id))
                 );
             }
         }
@@ -561,15 +628,11 @@ fn main() {
             path,
             min_size,
             limit,
-            apparent,
+            size,
             force,
         }) => {
             let tree = ctx.load_or_scan(&path, force);
-            let mode = if apparent {
-                SizeMode::Apparent
-            } else {
-                SizeMode::OnDisk
-            };
+            let mode = size.mode();
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
@@ -583,9 +646,9 @@ fn main() {
                 println!(
                     "{:>3}. {:>10}  {:>9}  {}",
                     i + 1,
-                    format_bytes(n.size(mode)),
+                    terminal::size(n.size(mode)),
                     age_label(now.saturating_sub(n.mtime_unix)),
-                    tree.path_string(id)
+                    terminal::label(&tree.path_string(id))
                 );
             }
         }
@@ -593,15 +656,11 @@ fn main() {
             path,
             min_size,
             limit,
-            apparent,
+            size,
             force,
         }) => {
             let tree = ctx.load_or_scan(&path, force);
-            let mode = if apparent {
-                SizeMode::Apparent
-            } else {
-                SizeMode::OnDisk
-            };
+            let mode = size.mode();
             let groups =
                 tree.duplicate_name_size_bounded(tree.root, mode, min_size, usize::MAX, usize::MAX);
             let mut wasted_total = 0u64;
@@ -615,11 +674,11 @@ fn main() {
                     "{:>3}. {} copies · {} each · {} reclaimable",
                     i + 1,
                     group.nodes.len(),
-                    format_bytes(group.size),
-                    format_bytes(wasted)
+                    terminal::size(group.size),
+                    terminal::size(wasted)
                 );
                 for &id in &group.nodes {
-                    println!("       {}", tree.path_string(id));
+                    println!("       {}", terminal::label(&tree.path_string(id)));
                 }
             }
             eprintln!(
@@ -631,15 +690,11 @@ fn main() {
         Cmd::Exts(ExtsArgs {
             path,
             limit,
-            apparent,
+            size,
             force,
         }) => {
             let tree = ctx.load_or_scan(&path, force);
-            let mode = if apparent {
-                SizeMode::Apparent
-            } else {
-                SizeMode::OnDisk
-            };
+            let mode = size.mode();
             for (i, g) in tree
                 .group_by_ext_bounded(tree.root, mode, limit, usize::MAX)
                 .into_iter()
@@ -653,43 +708,73 @@ fn main() {
                 println!(
                     "{:>3}. {:>10}  {:>8} files  {}",
                     i + 1,
-                    format_bytes(g.total_bytes),
+                    terminal::size(g.total_bytes),
                     g.file_count,
-                    label
+                    terminal::label(label)
                 );
             }
         }
         Cmd::Export(ExportArgs {
             path,
+            gzip,
             format,
             out,
             limit,
-            apparent,
+            size,
             force,
         }) => {
             let tree = ctx.load_or_scan(&path, force);
-            let mode = if apparent {
-                SizeMode::Apparent
-            } else {
-                SizeMode::OnDisk
+            let mode = size.mode();
+            let format = format.to_ascii_lowercase();
+            let json = match format.as_str() {
+                "json" | "json.gz" => Some(export::JsonScope::Summary {
+                    dir: tree.root,
+                    mode,
+                    limit,
+                }),
+                "json-full" | "json-full.gz" => Some(export::JsonScope::Full),
+                _ => None,
             };
-            let body = match format.to_ascii_lowercase().as_str() {
+            if let Some(scope) = json {
+                use std::io::IsTerminal as _;
+                let compressed = gzip || format.ends_with(".gz");
+                if let Some(dest) = out {
+                    scope
+                        .save(&tree, compressed, &dest)
+                        .unwrap_or_else(|e| exit_err(format!("write {}: {e}", dest.display())));
+                    println!("Wrote {}", terminal::label(&dest.to_string_lossy()));
+                } else {
+                    let mut stdout = std::io::stdout().lock();
+                    if compressed && stdout.is_terminal() {
+                        exit_err("choose an output file with -o or redirect gzip data");
+                    }
+                    if let Err(e) = scope.write(&tree, compressed, &mut stdout) {
+                        if e.kind() != std::io::ErrorKind::BrokenPipe {
+                            exit_err(format!("write stdout: {e}"));
+                        }
+                    }
+                }
+                return;
+            }
+            if gzip {
+                eprintln!("--gzip requires --format json or json-full");
+                std::process::exit(2);
+            }
+            let body = match format.as_str() {
                 "csv" => export::children_csv(&tree, tree.root, mode, limit),
                 "largest-csv" => export::largest_csv(&tree, tree.root, mode, limit),
                 "tsv" => {
                     let cap = if limit == 0 { usize::MAX } else { limit };
-                    let nodes: Vec<NodeId> =
-                        tree.children(tree.root).iter().copied().take(cap).collect();
+                    let nodes = tree.top_children(tree.root, mode, cap);
                     export::nodes_tsv(&tree, &nodes, mode)
                 }
-                "json" => export::json_shallow(&tree, tree.root, mode, limit),
-                "json-full" => export::json_full(&tree).unwrap_or_else(|e| {
-                    exit_err(format!("serialize full tree: {e}"));
-                }),
+                "html" => {
+                    export::report_html(&tree, tree.root, mode, limit, export::ReportLanguage::En)
+                }
                 "svg" => export::sunburst_svg(&tree, tree.root, mode, 3, 900),
                 other => {
                     eprintln!(
-                        "unknown format '{other}' (expected: json, json-full, csv, largest-csv, tsv, svg)"
+                        "unknown format '{other}' (expected: json, json-full, json.gz, json-full.gz, html, csv, largest-csv, tsv, svg)"
                     );
                     std::process::exit(2);
                 }
@@ -725,13 +810,18 @@ fn main() {
                         for m in items {
                             println!(
                                 "{:>10}  {:>7} items  {}",
-                                format_bytes(m.total_size),
+                                terminal::size(m.total_size),
                                 m.item_count,
-                                m.root_path
+                                terminal::label(&m.root_path)
                             );
                         }
                     }
                 }
+                CacheCmd::Rm { path } => match cache.remove(&path) {
+                    Ok(true) => println!("Removed index for {}", path.display()),
+                    Ok(false) => exit_err(format!("No saved index for {}", path.display())),
+                    Err(err) => exit_err(format!("remove index: {err}")),
+                },
                 CacheCmd::Clear { path, all } => {
                     if all {
                         let count = cache.wipe_all().unwrap_or_else(|e| {
@@ -1055,19 +1145,32 @@ fn main() {
                 prefs_min_age: mgr.prefs.min_age.clone(),
                 cancel: None,
             };
-            let report = if all {
-                let rules = mgr.scan_rules_unrestricted(&categories, &tags, kind, risk, max_risk);
-                scan_rules(rules, &opts).unwrap_or_else(|e| exit_err(format!("junk scan: {e}")))
+            let rules = if all {
+                mgr.scan_rules_unrestricted(&categories, &tags, kind, risk, max_risk)
             } else {
                 let mut rules = mgr.scan_rules_filtered(&categories, &tags, kind, max_risk);
                 if let Some(rk) = risk {
                     rules.retain(|r| r.risk == rk);
                 }
-                scan_rules(rules, &opts).unwrap_or_else(|e| exit_err(format!("junk scan: {e}")))
+                rules
             };
+            let report = if let Some(mut progress) = terminal::Progress::start("junk") {
+                scan_rules_with_progress(rules, &opts, |p| {
+                    progress.line(&format!(
+                        "junk {}/{} rules · {} findings · {}",
+                        p.rules_done,
+                        p.rules_total,
+                        p.findings_found,
+                        format_bytes(p.bytes_found)
+                    ))
+                })
+            } else {
+                scan_rules(rules, &opts)
+            }
+            .unwrap_or_else(|e| exit_err(format!("junk scan: {e}")));
             println!(
                 "Junk scan · {} · {} findings · {} rules matched / {} scanned",
-                format_bytes(report.total_bytes),
+                terminal::size(report.total_bytes),
                 report.findings.len(),
                 report.rules_matched,
                 report.rules_scanned
@@ -1076,9 +1179,9 @@ fn main() {
                 let tag = if f.report_only { "report" } else { "clean" };
                 println!(
                     "  [{tag}] {:>10}  {}  ({})",
-                    format_bytes(f.bytes),
-                    f.path.display(),
-                    f.rule_id
+                    terminal::size(f.bytes),
+                    terminal::label(&f.path.to_string_lossy()),
+                    terminal::label(&f.rule_id)
                 );
             }
             if report.findings.len() > 40 {
@@ -1114,9 +1217,9 @@ fn main() {
                     .unwrap_or_else(|e| exit_err(format!("clean: {e}")));
                 if permanent {
                     println!(
-                        "Permanently deleted {} items · freed {} · {} errors · {} report-only skipped",
+                        "Permanently deleted {} items · item size {} · {} errors · {} report-only skipped",
                         result.deleted.len(),
-                        format_bytes(result.freed_bytes),
+                        terminal::size(result.freed_bytes),
                         result.errors.len(),
                         result.skipped_report_only
                     );
@@ -1124,7 +1227,7 @@ fn main() {
                     println!(
                         "Moved {} items to Trash · {} · {} errors · {} report-only skipped",
                         result.deleted.len(),
-                        format_bytes(result.processed_bytes),
+                        terminal::size(result.processed_bytes),
                         result.errors.len(),
                         result.skipped_report_only
                     );
@@ -1177,8 +1280,15 @@ fn run_rm(ctx: &CliContext, paths: Vec<PathBuf>, permanent: bool, yes: bool) {
         });
     }
 
-    let targets = coalesce_nested_paths(raw_targets, |t| t.path.as_path());
+    let mut targets = coalesce_nested_paths(raw_targets, |t| t.path.as_path());
     if !yes {
+        targets.retain(|item| match space_clean::check_removal_locks(&item.path) {
+            Ok(()) => true,
+            Err(e) => {
+                errors.push(e);
+                false
+            }
+        });
         for t in &targets {
             let kind = if t.is_symlink {
                 "symlink"
@@ -1283,6 +1393,7 @@ fn run_rm(ctx: &CliContext, paths: Vec<PathBuf>, permanent: bool, yes: bool) {
 }
 
 struct CliContext {
+    cache_level: u8,
     rules: Option<PathBuf>,
     cache_dir: Option<PathBuf>,
     scan: CoreScanOptions,
@@ -1291,9 +1402,19 @@ struct CliContext {
 impl CliContext {
     fn from_cli(cli: &Cli) -> Self {
         let mut scan = CoreScanOptions {
+            max_depth: cli.depth,
+            checkpoint_dir: cli.checkpoint.then(|| {
+                cli.cache_dir.clone().unwrap_or_else(|| {
+                    CacheStore::open()
+                        .unwrap_or_else(|e| exit_err(format!("open cache dir: {e}")))
+                        .dir()
+                        .to_owned()
+                })
+            }),
             threads: cli.threads,
             exclude_names: cli.exclude.clone(),
-            ..CoreScanOptions::default()
+            exclude_globs: cli.exclude_glob.clone(),
+            ..space_core::ScanProfile::from(cli.profile).options()
         };
         if let Some(bytes) = cli.small_file_threshold {
             scan.small_file_threshold = bytes;
@@ -1301,6 +1422,7 @@ impl CliContext {
         Self {
             rules: cli.rules.clone(),
             cache_dir: cli.cache_dir.clone(),
+            cache_level: cli.cache_level,
             scan,
         }
     }
@@ -1321,12 +1443,19 @@ impl CliContext {
             CacheStore::open()
         };
         res.unwrap_or_else(|e| exit_err(format!("open cache dir: {e}")))
+            .with_compression_level(self.cache_level)
     }
 
     fn options_affect_tree(&self) -> bool {
-        let defaults = CoreScanOptions::default();
-        self.scan.small_file_threshold != defaults.small_file_threshold
-            || !self.scan.exclude_names.is_empty()
+        !self.scan.uses_default_index()
+    }
+
+    fn scan_now(&self, path: &Path) -> SpaceTree {
+        let mut options = self.scan.clone();
+        if options.uses_default_index() {
+            options.expected_items = self.open_cache().peek_meta(path).and_then(|m| m.file_count);
+        }
+        scan_blocking(path, &options)
     }
 
     fn load_or_scan(&self, path: &Path, force: bool) -> SpaceTree {
@@ -1339,22 +1468,29 @@ impl CliContext {
                 return loaded.tree;
             }
         }
-        let tree = scan_blocking(path, &self.scan);
+        let tree = self.scan_now(path);
         let _ = cache.save(&tree);
         tree
     }
 }
 
 fn scan_blocking(path: &Path, options: &CoreScanOptions) -> SpaceTree {
-    let result = scan_path_with_options(path.to_path_buf(), options.clone()).wait_with(|p| {
-        eprint!(
-            "\rscan {} files · {} · {}          ",
-            p.files_seen,
-            format_bytes(p.bytes_seen),
-            p.current_path
-        );
+    if let Some(depth) = options.max_depth {
+        eprintln!("Partial totals at depth {depth}. Boundary folders were not entered.");
+    }
+    let scan = scan_path_with_options(path.to_path_buf(), options.clone());
+    let mut progress = terminal::Progress::start("scan");
+    let mut resumed = 0;
+    let result = scan.wait_with(|p| {
+        resumed = p.resumed_dirs;
+        if let Some(progress) = &mut progress {
+            progress.scan(&p);
+        }
     });
-    eprintln!();
+    drop(progress);
+    if resumed > 0 {
+        eprintln!("Resumed {resumed} directory listings. File metadata rechecked.");
+    }
     match result {
         Ok(tree) => tree,
         Err(e) => {
@@ -1426,6 +1562,27 @@ mod tests {
     #[test]
     fn cli_debug_assert() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn explicit_size_modes_are_mutually_exclusive_on_all_index_queries() {
+        for sub in [
+            "scan", "ls", "du", "find", "largest", "oldest", "dupes", "exts", "export",
+        ] {
+            for flag in ["--on-disk", "--apparent"] {
+                assert!(
+                    Cli::try_parse_from(["space", sub, ".", flag]).is_ok(),
+                    "{sub} {flag}"
+                );
+            }
+            assert_eq!(
+                Cli::try_parse_from(["space", sub, ".", "--on-disk", "--apparent"])
+                    .err()
+                    .unwrap()
+                    .kind(),
+                clap::error::ErrorKind::ArgumentConflict
+            );
+        }
     }
 
     #[test]

@@ -13,18 +13,18 @@ use crate::review;
 use crate::theme::{self, MUTED};
 use crate::views::{self, ViewFilter};
 
-use super::{basket_total_bytes, is_live_node, BasketItem};
+use super::{basket_total_bytes, live_nodes, BasketItem};
 
-/// Hard cap on drawn rows: an opened `node_modules` must not stall a frame.
-pub(super) const MAX_TREE_ROWS: usize = 2_000;
-/// Children shown per folder before the rest fold into "N more".
-const MAX_KIDS: usize = 200;
+/// Materialize at most this many styled rows, independent of the number
+/// of navigable items. A tall viewport reserves two rows of scroll overscan.
+pub(super) const MAX_TREE_ROWS: usize = 120;
 
 pub(super) struct TreeRow {
     pub(super) id: NodeId,
     pub(super) depth: usize,
     pub(super) color: Color32,
-    pub(super) size: u64,
+    pub(super) percent: String,
+    pub(super) size_text: String,
     /// Share of the parent folder, 0..=1.
     pub(super) share: f32,
     pub(super) has_kids: bool,
@@ -34,11 +34,21 @@ pub(super) struct TreeRow {
 }
 
 pub(super) struct ContentsListing {
-    pub(super) version: u64,
-    pub(super) ids: Vec<NodeId>,
+    pub(super) histogram: Option<Box<crate::largest_files::Histogram>>,
+    pub(super) ids: Rc<Vec<NodeId>>,
     pub(super) before: usize,
-    pub(super) rows: Vec<TreeRow>,
-    pub(super) row_ids: Vec<NodeId>,
+    pub(super) row_ids: Rc<Vec<NodeId>>,
+    focus: NodeId,
+    flat: bool,
+    mode: SizeMode,
+    top_colors: std::collections::HashMap<NodeId, Color32>,
+    window: RefCell<RowWindow>,
+}
+
+#[derive(Default)]
+struct RowWindow {
+    start: usize,
+    rows: Vec<TreeRow>,
 }
 
 pub(super) struct ReviewSets {
@@ -90,6 +100,7 @@ struct ContentsKey {
     largest_ready: bool,
     expanded_sig: u64,
     theme_bits: u64,
+    units: (crate::i18n::Lang, crate::settings::ByteUnit),
 }
 
 struct ContentsEntry {
@@ -102,17 +113,30 @@ struct ContentsEntry {
 #[derive(Default)]
 pub(super) struct AppCaches {
     tree_epoch: Cell<u64>,
-    listing_seq: Cell<u64>,
-    synced_listing_ver: Cell<u64>,
+    title: Cell<Option<(usize, u64, NodeId)>>,
     basket: RefCell<Option<Rc<BasketEntry>>>,
     review: RefCell<Option<ReviewEntry>>,
     contents: RefCell<Option<ContentsEntry>>,
 }
 
 impl AppCaches {
+    pub(super) fn changed_title(
+        &self,
+        tree: Option<&Arc<SpaceTree>>,
+        focus: NodeId,
+    ) -> Option<String> {
+        let key = tree.map(|t| (Arc::as_ptr(t) as usize, self.tree_epoch.get(), focus));
+        if self.title.replace(key) == key {
+            return None;
+        }
+        Some(match tree {
+            Some(tree) => format!("Space Scanner — {}", tree.path_string(focus)),
+            None => "Space Scanner".to_owned(),
+        })
+    }
+
     pub(super) fn bump_tree_epoch(&self) {
         self.tree_epoch.set(self.tree_epoch.get().wrapping_add(1));
-        self.synced_listing_ver.set(0);
     }
 
     pub(super) fn invalidate_all(&self) {
@@ -269,16 +293,14 @@ impl AppCaches {
             largest_ready,
             expanded_sig: if flat { 0 } else { expanded_sig(expanded) },
             theme_bits: views::theme_bits(),
+            units: (crate::i18n::get(), crate::i18n::byte_unit()),
         };
         if let Some(entry) = self.contents.borrow().as_ref() {
             if entry.key == key {
                 return Rc::clone(&entry.listing);
             }
         }
-        let next_ver = self.listing_seq.get().wrapping_add(1).max(1);
-        self.listing_seq.set(next_ver);
         let listing = Rc::new(build_contents_listing(
-            next_ver,
             tree,
             focus,
             mode,
@@ -294,15 +316,6 @@ impl AppCaches {
             listing: Rc::clone(&listing),
         });
         listing
-    }
-
-    pub(super) fn sync_tree_rows(&self, listing: &ContentsListing, tree_rows: &mut Vec<NodeId>) {
-        if self.synced_listing_ver.get() != listing.version
-            || tree_rows.len() != listing.row_ids.len()
-        {
-            tree_rows.clone_from(&listing.row_ids);
-            self.synced_listing_ver.set(listing.version);
-        }
     }
 }
 
@@ -334,28 +347,8 @@ fn compute_basket_items(
     downloads: &DownloadsState,
 ) -> Vec<BasketItem> {
     let mut items = Vec::new();
-    if let Some(tree) = tree {
-        items.extend(
-            review
-                .iter()
-                .copied()
-                .filter(|&id| {
-                    is_live_node(tree, id)
-                        && tree
-                            .try_node(id)
-                            .is_some_and(|n| !n.synthetic && n.parent.is_some())
-                })
-                .filter_map(|id| {
-                    let node = tree.try_node(id)?;
-                    Some(BasketItem {
-                        path: tree.fs_path(id),
-                        bytes: node.size(size_mode),
-                        is_dir: node.is_dir,
-                        junk_guard: None,
-                    })
-                }),
-        );
-    }
+    // The path sort in coalesce_nested_paths is stable. For identical paths
+    // the finding must win so a second selection cannot discard its rule.
     // Use the cached finding.is_dir flag here instead of per-frame lstat syscalls;
     // deletion workers revalidate paths on the background thread right before acting.
     items.extend(
@@ -365,9 +358,30 @@ fn compute_basket_items(
                 path: finding.path,
                 bytes: finding.bytes,
                 is_dir: finding.is_dir,
-                junk_guard: Some((finding.root, finding.min_age_days)),
+                origin: super::BasketOrigin::QuickClean {
+                    root: finding.root,
+                    min_age_days: finding.min_age_days,
+                },
             }),
     );
+    if let Some(tree) = tree {
+        let mut live = live_nodes(tree, review.len());
+        items.extend(
+            review
+                .iter()
+                .copied()
+                .filter(|&id| tree.can_review(id) && live(id))
+                .filter_map(|id| {
+                    let node = tree.try_node(id)?;
+                    Some(BasketItem {
+                        path: tree.fs_path(id),
+                        bytes: node.size(size_mode),
+                        is_dir: node.is_dir,
+                        origin: super::BasketOrigin::Folder,
+                    })
+                }),
+        );
+    }
     items.extend(
         downloads
             .selected_items()
@@ -376,7 +390,7 @@ fn compute_basket_items(
                 path: item.path,
                 bytes: item.bytes,
                 is_dir: item.is_dir,
-                junk_guard: None,
+                origin: super::BasketOrigin::Download,
             }),
     );
     let mut coalesced = space_clean::coalesce_nested_paths(items, |item| item.path.as_path());
@@ -386,7 +400,6 @@ fn compute_basket_items(
 
 #[allow(clippy::too_many_arguments)]
 fn build_contents_listing(
-    version: u64,
     tree: &SpaceTree,
     focus: NodeId,
     mode: SizeMode,
@@ -397,18 +410,49 @@ fn build_contents_listing(
     insight_tab: InsightTab,
     largest: &LargestFiles,
 ) -> ContentsListing {
+    let mut histogram = None;
     let mut ids: Vec<NodeId> = if show_largest {
         let data = largest.data();
         match insight_tab {
             InsightTab::Files => data.files.iter().map(|row| row.0).collect(),
             InsightTab::Folders => data.folders.iter().map(|row| row.0).collect(),
             InsightTab::Oldest => data.oldest.iter().map(|row| row.0).collect(),
+            InsightTab::Duplicates if largest.checked.is_some() => largest
+                .checked
+                .iter()
+                .flat_map(|r| r.groups.iter().flatten().copied())
+                .collect(),
             InsightTab::Duplicates => data
                 .duplicates
                 .iter()
                 .flat_map(|(_, _, nodes)| nodes.iter().copied())
                 .collect(),
+            InsightTab::Sizes => {
+                if let Some(bucket) = largest.bucket {
+                    data.extensions
+                        .files()
+                        .filter(|&id| {
+                            crate::largest_files::size_bucket(tree.node(id).size(mode)) == bucket
+                        })
+                        .collect()
+                } else {
+                    let mut h = Box::<crate::largest_files::Histogram>::default();
+                    for id in data.extensions.files() {
+                        h.indexed += 1;
+                        let node = tree.node(id);
+                        if filter.matches_node(node, mode) {
+                            let bytes = node.size(mode);
+                            let b = crate::largest_files::size_bucket(bytes);
+                            h.bytes[b] += bytes as u128;
+                            h.counts[b] += 1;
+                        }
+                    }
+                    histogram = Some(h);
+                    Vec::new()
+                }
+            }
             InsightTab::Types => Vec::new(),
+            InsightTab::Consumers => data.consumers.clone(),
         }
     } else {
         tree.children(focus).to_vec()
@@ -418,124 +462,139 @@ fn build_contents_listing(
         let Some(n) = tree.try_node(c) else {
             return false;
         };
-        filter.matches(&n.name, n.is_dir, n.size(mode))
+        filter.matches_node(n, mode)
     });
-    if !show_largest || insight_tab != InsightTab::Oldest {
+    if !show_largest || !matches!(insight_tab, InsightTab::Oldest | InsightTab::Duplicates) {
         ids.sort_by_key(|&c| std::cmp::Reverse(tree.node(c).size(mode)));
     }
-    let items: Vec<(&str, bool)> = ids
+    let items: Vec<_> = ids
         .iter()
-        .map(|&c| {
-            let n = tree.node(c);
-            (n.name.as_str(), n.is_dir)
+        .take(MAX_TREE_ROWS)
+        .map(|&id| {
+            let node = tree.node(id);
+            (node.name.as_str(), node.is_dir)
         })
         .collect();
-    let colors = theme::sibling_palette(&items);
-    let rows = tree_rows(tree, &ids, &colors, expanded, flat, mode);
-    let row_ids = rows.iter().map(|r| r.id).collect();
+    let top_colors = ids
+        .iter()
+        .copied()
+        .zip(theme::sibling_palette(&items))
+        .collect();
+    let ids = Rc::new(ids);
+    let row_ids = if flat || expanded.is_empty() {
+        Rc::clone(&ids)
+    } else {
+        // The index stores children in active size order. A stack of slice
+        // iterators uses O(depth) extra space, including in very wide folders.
+        let mut visible = Vec::with_capacity(ids.len());
+        let mut stack = vec![ids.iter()];
+        while let Some(level) = stack.last_mut() {
+            let Some(&id) = level.next() else {
+                stack.pop();
+                continue;
+            };
+            visible.push(id);
+            if expanded.contains(&id) && !tree.children(id).is_empty() {
+                stack.push(tree.children(id).iter());
+            }
+        }
+        Rc::new(visible)
+    };
     ContentsListing {
-        version,
         ids,
+        histogram,
         before,
-        rows,
         row_ids,
+        focus,
+        flat,
+        mode,
+        top_colors,
+        window: RefCell::default(),
     }
 }
 
-pub(super) fn tree_rows(
-    tree: &SpaceTree,
-    top: &[NodeId],
-    colors: &[Color32],
-    expanded: &HashSet<NodeId>,
-    flat: bool,
-    mode: SizeMode,
-) -> Vec<TreeRow> {
-    struct WalkCtx<'a> {
-        tree: &'a SpaceTree,
-        expanded: &'a HashSet<NodeId>,
-        mode: SizeMode,
-        parent_total: &'a dyn Fn(NodeId) -> f32,
-        out: Vec<TreeRow>,
+impl ContentsListing {
+    pub(super) fn rows(
+        &self,
+        tree: &SpaceTree,
+        expanded: &HashSet<NodeId>,
+        range: std::ops::Range<usize>,
+    ) -> std::cell::Ref<'_, [TreeRow]> {
+        let end = range
+            .end
+            .min(range.start.saturating_add(MAX_TREE_ROWS))
+            .min(self.row_ids.len());
+        let start = range.start.min(end);
+        {
+            let mut window = self.window.borrow_mut();
+            if window.start > start || window.start + window.rows.len() < end {
+                let pad = (MAX_TREE_ROWS - (end - start)) / 2;
+                window.start = start.saturating_sub(pad);
+                let upper = (window.start + MAX_TREE_ROWS).min(self.row_ids.len());
+                let ids = &self.row_ids[window.start..upper];
+                window.rows.clear();
+                window
+                    .rows
+                    .extend(ids.iter().map(|&id| self.row(tree, expanded, id)));
+            }
+        }
+        std::cell::Ref::map(self.window.borrow(), |window| {
+            &window.rows[start - window.start..end - window.start]
+        })
     }
 
-    fn walk(ctx: &mut WalkCtx<'_>, id: NodeId, depth: usize, color: Color32, guides: Vec<bool>) {
-        if ctx.out.len() >= MAX_TREE_ROWS {
-            return;
+    fn row(&self, tree: &SpaceTree, expanded: &HashSet<NodeId>, id: NodeId) -> TreeRow {
+        let n = tree.node(id);
+        let mut top = id;
+        let mut guides = Vec::new();
+        let mut depth = 0;
+        if !self.flat {
+            while let Some(parent) = tree.node(top).parent {
+                if parent == self.focus || depth >= tree.nodes.len() {
+                    break;
+                }
+                if guides.len() < 20 {
+                    guides.push(tree.children(parent).last() != Some(&top));
+                }
+                top = parent;
+                depth += 1;
+            }
+            guides.reverse();
         }
-        let n = ctx.tree.node(id);
-        let kids = if n.is_dir && !n.synthetic {
-            ctx.tree.children(id)
+        let color = if n.synthetic {
+            MUTED()
         } else {
-            &[]
+            self.top_colors.get(&top).copied().unwrap_or_else(|| {
+                let root = tree.node(top);
+                theme::color_for(&root.name, root.is_dir)
+            })
         };
-        let open = !kids.is_empty() && ctx.expanded.contains(&id);
-        ctx.out.push(TreeRow {
+        let has_kids = !self.flat && n.is_dir && !n.synthetic && !n.children.is_empty();
+        let size = n.size(self.mode);
+        let parent = n
+            .parent
+            .map(|p| tree.node(p).size(self.mode))
+            .unwrap_or(0)
+            .max(1);
+        let share = size as f32 / parent as f32;
+        let pct = (share * 100.0).round().clamp(0., 100.) as u32;
+        let percent = if pct == 0 && share > 0.0 {
+            "<1%".to_owned()
+        } else {
+            format!("{pct}%")
+        };
+        TreeRow {
             id,
             depth,
             color,
-            size: n.size(ctx.mode),
-            share: n.size(ctx.mode) as f32 / (ctx.parent_total)(id),
-            has_kids: !kids.is_empty(),
-            open,
-            guides: guides.clone(),
-        });
-        if open {
-            let mut kids = kids.to_vec();
-            kids.sort_by_key(|&c| std::cmp::Reverse(ctx.tree.node(c).size(ctx.mode)));
-            kids.truncate(MAX_KIDS);
-            let last = kids.len().saturating_sub(1);
-            for (i, k) in kids.into_iter().enumerate() {
-                let mut g = guides.clone();
-                g.push(i != last);
-                let c = if ctx.tree.node(k).synthetic {
-                    MUTED()
-                } else {
-                    color
-                };
-                walk(ctx, k, depth + 1, c, g);
-            }
+            percent,
+            share,
+            size_text: crate::i18n::bytes(size),
+            has_kids,
+            open: has_kids && expanded.contains(&id),
+            guides,
         }
     }
-
-    let parent_total = |id: NodeId| {
-        tree.node(id)
-            .parent
-            .map(|p| tree.node(p).size(mode))
-            .unwrap_or(0)
-            .max(1) as f32
-    };
-    let mut ctx = WalkCtx {
-        tree,
-        expanded,
-        mode,
-        parent_total: &parent_total,
-        out: Vec::new(),
-    };
-    for (i, &id) in top.iter().enumerate() {
-        let color = if tree.node(id).synthetic {
-            MUTED()
-        } else {
-            colors[i]
-        };
-        if flat {
-            ctx.out.push(TreeRow {
-                id,
-                depth: 0,
-                color,
-                size: tree.node(id).size(mode),
-                share: tree.node(id).size(mode) as f32 / parent_total(id),
-                has_kids: false,
-                open: false,
-                guides: Vec::new(),
-            });
-        } else {
-            walk(&mut ctx, id, 0, color, Vec::new());
-        }
-        if ctx.out.len() >= MAX_TREE_ROWS {
-            break;
-        }
-    }
-    ctx.out
 }
 
 #[cfg(test)]
@@ -544,6 +603,25 @@ mod tests {
     use crate::downloads::{DownloadItem, DownloadKind};
     use space_core::Node;
     use std::path::PathBuf;
+
+    #[test]
+    fn title_is_built_only_on_navigation_or_replacement() {
+        let tree = sample_tree();
+        let c = AppCaches::default();
+        assert!(c.changed_title(None, tree.root).is_none());
+        assert!(c.changed_title(Some(&tree), tree.root).is_some());
+        assert!(c.changed_title(Some(&tree), tree.root).is_none());
+        assert!(c
+            .changed_title(Some(&tree), NodeId(1))
+            .unwrap()
+            .ends_with("sub"));
+        c.bump_tree_epoch();
+        assert!(c.changed_title(Some(&tree), NodeId(1)).is_some());
+        assert_eq!(
+            c.changed_title(None, tree.root).as_deref(),
+            Some("Space Scanner")
+        );
+    }
 
     fn sample_tree() -> Arc<SpaceTree> {
         Arc::new(SpaceTree {
@@ -555,6 +633,8 @@ mod tests {
                     file_count: 2,
                     is_dir: true,
                     synthetic: false,
+                    permission_denied: false,
+                    birthtime_unix: None,
                     mtime_unix: 1,
                     children: vec![NodeId(1)],
                     parent: None,
@@ -566,6 +646,8 @@ mod tests {
                     file_count: 2,
                     is_dir: true,
                     synthetic: false,
+                    permission_denied: false,
+                    birthtime_unix: None,
                     mtime_unix: 1,
                     children: vec![NodeId(2), NodeId(3)],
                     parent: Some(NodeId(0)),
@@ -577,6 +659,8 @@ mod tests {
                     file_count: 1,
                     is_dir: false,
                     synthetic: false,
+                    permission_denied: false,
+                    birthtime_unix: None,
                     mtime_unix: 1,
                     children: vec![],
                     parent: Some(NodeId(1)),
@@ -588,6 +672,8 @@ mod tests {
                     file_count: 1,
                     is_dir: false,
                     synthetic: false,
+                    permission_denied: false,
+                    birthtime_unix: None,
                     mtime_unix: 1,
                     children: vec![],
                     parent: Some(NodeId(1)),
@@ -601,9 +687,76 @@ mod tests {
             hardlink_candidates: 0,
             hardlinks_deduped: 0,
             skipped_roots: Vec::new(),
+            volume_key: None,
+            max_depth: None,
+            include_hidden: None,
             raw_root_bytes: None,
             raw_names: std::collections::HashMap::new(),
         })
+    }
+
+    #[test]
+    fn sidebar_has_at_most_120_styled_rows_and_keeps_the_entire_navigation_order() {
+        let mut tree = sample_tree();
+        let inner = Arc::make_mut(&mut tree);
+        let dir = NodeId(1);
+        let file = inner.node(NodeId(2)).clone();
+        let mut expected = inner.children(dir).to_vec();
+        for i in 0..5000 {
+            let id = NodeId(inner.nodes.len() as u32);
+            inner.nodes.push(Node {
+                name: format!("item-{i:04}"),
+                parent: Some(dir),
+                ..file.clone()
+            });
+            inner.node_mut(dir).children.push(id);
+            expected.push(id);
+        }
+        let caches = AppCaches::default();
+        let expanded = HashSet::from([dir]);
+        let filter = ViewFilter::default();
+        let largest = LargestFiles::default();
+        let listing = caches.contents_listing(
+            &tree,
+            tree.root,
+            SizeMode::OnDisk,
+            &filter,
+            &expanded,
+            false,
+            false,
+            InsightTab::Files,
+            &largest,
+        );
+        assert_eq!(listing.row_ids[0], dir);
+        assert_eq!(&listing.row_ids[1..], expected.as_slice());
+        for start in (0..listing.row_ids.len()).step_by(23) {
+            let end = (start + 23).min(listing.row_ids.len());
+            let rows = listing.rows(&tree, &expanded, start..end);
+            assert_eq!(
+                rows.iter().map(|r| r.id).collect::<Vec<_>>(),
+                listing.row_ids[start..end]
+            );
+            assert!(listing.window.borrow().rows.len() <= 120);
+        }
+        assert_eq!(listing.rows(&tree, &expanded, 0..5000).len(), 120);
+        let flat = caches.contents_listing(
+            &tree,
+            dir,
+            SizeMode::OnDisk,
+            &filter,
+            &expanded,
+            true,
+            false,
+            InsightTab::Files,
+            &largest,
+        );
+        assert!(Rc::ptr_eq(&flat.ids, &flat.row_ids));
+        assert!(flat.top_colors.len() <= 120);
+        let last = flat.row_ids.len() - 1;
+        assert_eq!(
+            flat.rows(&tree, &expanded, last..last + 1)[0].id,
+            flat.row_ids[last]
+        );
     }
 
     #[test]

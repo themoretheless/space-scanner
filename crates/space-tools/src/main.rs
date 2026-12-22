@@ -1,4 +1,6 @@
 //! Repository maintenance without interpreter dependencies.
+mod distribution;
+mod notary;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use space_clean::{enrich_rule_kind, enrich_rule_tags, Rule};
@@ -452,6 +454,32 @@ fn main() -> Result<()> {
                 pypi(&repo, &rules)
             }
         }
+        "appcast" => {
+            ensure!(
+                args.len() == 3,
+                "appcast <SpaceScanner-version-arch.dmg> <new.xml>"
+            );
+            distribution::appcast(Path::new(&args[1]), Path::new(&args[2]))
+        }
+        "cask" => {
+            ensure!(
+                args.len() == 3,
+                "cask <SpaceScanner-version-arch.dmg> <space-scanner.rb>"
+            );
+            distribution::cask(Path::new(&args[1]), Path::new(&args[2]))
+        }
+        "dmg" => {
+            ensure!(args.len() == 3, "dmg <SpaceScanner.app> <new.dmg>");
+            distribution::dmg(Path::new(&args[1]), Path::new(&args[2]))
+        }
+        "notary-check" => {
+            let inspect = match &args[1..] {
+                [_] => false,
+                [_, flag] if flag == "--inspect" => true,
+                _ => bail!("notary-check <SpaceScanner.app> [--inspect]"),
+            };
+            notary::check(Path::new(&args[1]), inspect)
+        }
         "run-app" => launch(&repo),
         "dist-app" => dist_app(&repo),
         "dist" => {
@@ -462,7 +490,7 @@ fn main() -> Result<()> {
             dist(&repo, include_generated, zip, build)
         }
         "help" | "--help" => {
-            println!("cargo run -p space-tools -- <command>\nCommands: deduplicate [--apply] [--root rules], split [--root rules], catalog <names.txt> <prefix> <target> [--root rules], protections [--root rules], target-dir, pypi [--root rules], run-app, dist-app, dist [--no-generated] [--zip] [--no-build]");
+            println!("cargo run -p space-tools -- <command>\nCommands: deduplicate [--apply] [--root rules], split [--root rules], catalog <names.txt> <prefix> <target> [--root rules], protections [--root rules], target-dir, pypi [--root rules], run-app, dist-app, appcast <SpaceScanner-version-arch.dmg> <new.xml>, cask <SpaceScanner-version-arch.dmg> <space-scanner.rb>, dmg <SpaceScanner.app> <new.dmg>, notary-check <SpaceScanner.app> [--inspect], dist [--no-generated] [--zip] [--no-build]");
             Ok(())
         }
         _ => bail!("unknown command: {cmd}"),
@@ -848,10 +876,29 @@ fn info_plist(version: &str, has_icon: bool) -> String {
 <key>CFBundleShortVersionString</key><string>{version}</string>
 <key>CFBundleExecutable</key><string>SpaceScanner</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-{icon}<key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>CFBundleURLTypes</key><array><dict>
+<key>CFBundleURLName</key><string>com.themoretheless.space-scanner.folder</string>
+<key>CFBundleURLSchemes</key><array><string>space-scanner</string></array>
+</dict></array>
+<key>NSUserActivityTypes</key><array>
+<string>com.themoretheless.space-scanner.quick-clean</string>
+<string>com.themoretheless.space-scanner.folders</string>
+</array>
+<key>NSServices</key><array><dict>
+<key>NSMenuItem</key><dict>
+<key>default</key><string>Open Folder in Space Scanner</string>
+<key>ru</key><string>Открыть папку в Space Scanner</string>
+</dict>
+<key>NSMessage</key><string>openSpaceFolder</string>
+<key>NSPortName</key><string>Space Scanner</string>
+<key>NSRequiredContext</key><dict/>
+<key>NSSendTypes</key><array><string>public.file-url</string></array>
+</dict></array>
+{icon}<key>LSMinimumSystemVersion</key><string>{minimum_system}</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
-"#
+"#,
+        minimum_system = distribution::MINIMUM_SYSTEM,
     )
 }
 
@@ -1201,6 +1248,29 @@ mod tests {
     }
 
     #[test]
+    fn app_icon_covers_every_finder_scale() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let bytes = fs::read(find_icon(&repo).expect("missing bundle icon")).unwrap();
+        let length = |chunk: &[u8]| u32::from_be_bytes(chunk[4..8].try_into().unwrap()) as usize;
+        assert_eq!(&bytes[..4], b"icns");
+        assert_eq!(length(&bytes), bytes.len());
+        let mut icons = std::collections::BTreeSet::new();
+        let mut rest = &bytes[8..];
+        while !rest.is_empty() {
+            let n = length(rest);
+            assert!(n > 8 && n <= rest.len());
+            icons.insert(&rest[..4]);
+            rest = &rest[n..];
+        }
+        for kind in [
+            b"ic04", b"ic05", b"ic07", b"ic08", b"ic09", b"ic10", b"ic11", b"ic12", b"ic13",
+            b"ic14",
+        ] {
+            assert!(icons.contains(kind.as_slice()), "missing icon {kind:?}");
+        }
+    }
+
+    #[test]
     fn bundle_layout_plist_and_generated_filter() {
         let f = Fixture::new();
         let bin = f.0.join("space-scanner");
@@ -1224,6 +1294,19 @@ mod tests {
         assert!(plist.contains("<key>NSHighResolutionCapable</key><true/>"));
         assert!(plist.contains(&format!("<string>{}</string>", env!("CARGO_PKG_VERSION"))));
         assert!(plist.contains("CFBundleIconFile"));
+        assert!(plist.contains("<key>NSServices</key>"));
+        assert!(plist.contains("<key>NSUserActivityTypes</key>"));
+        for screen in ["quick-clean", "folders"] {
+            assert!(plist.contains(&format!(
+                "<string>com.themoretheless.space-scanner.{screen}</string>"
+            )));
+        }
+        assert!(plist.contains("<key>NSMessage</key><string>openSpaceFolder</string>"));
+        assert!(
+            plist.contains("<key>NSSendTypes</key><array><string>public.file-url</string></array>")
+        );
+        assert!(plist.contains("CFBundleURLSchemes"));
+        assert!(plist.contains("<string>space-scanner</string>"));
 
         assemble_bundle(&bin, &rules, &app, false, true, None).unwrap();
         assert!(c.join("rules/generated/g.yaml").is_file());

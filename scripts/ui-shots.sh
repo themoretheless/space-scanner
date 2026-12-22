@@ -1,55 +1,90 @@
 #!/usr/bin/env bash
-# Headless UI screenshots of the real app (Xvfb + software Vulkan), for reviewing layout.
-#   scripts/ui-shots.sh <out-dir> [scan-path]
-# Env: SPACE_BIN (default target/release/space-scanner), SPACE_FAKE_HOME (isolated $HOME,
-#      put old caches under it to populate Cleanup), CLEANUP_WAIT (seconds, default 20).
-# Needs: Xvfb, xdotool, python3 + Pillow, mesa-vulkan-drivers (lavapipe), libxkbcommon-x11.
+# scripts/ui-shots.sh <out-dir> [scan-path]
+# Run against a private Linux display. Never select a window on the user's desktop.
 set -euo pipefail
-OUT=${1:?out dir}; SCAN=${2:-/usr/share}
+exec xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' bash -s -- "$@" <<'WALKTHROUGH'
+set -euo pipefail
+OUT=${1:?out dir}
+SCAN=${2:-/usr/share}
 BIN=${SPACE_BIN:-./target/release/space-scanner}
-export DISPLAY=${DISPLAY:-:99}
-export VK_ICD_FILENAMES=${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/lvp_icd.json}
-export XDG_RUNTIME_DIR=$(mktemp -d); chmod 700 "$XDG_RUNTIME_DIR"
-export HOME=${SPACE_FAKE_HOME:-$(mktemp -d)}
+test -x "$BIN"
 mkdir -p "$OUT"
-pgrep -x Xvfb >/dev/null || { Xvfb "$DISPLAY" -screen 0 1600x1000x24 >/dev/null 2>&1 & sleep 1; }
-
-W=1280; H=800
-shot() { python3 -c "
-from PIL import ImageGrab
-ImageGrab.grab(xdisplay='$DISPLAY').crop((0,0,$W,$H)).save('$OUT/$1.png')"; }
-click() { xdotool mousemove "$1" "$2" click 1; sleep "${3:-1.2}"; }
-launch() {            # launch [path] — start the app and size its window
-  pkill -x space-scanner 2>/dev/null || true; sleep 0.5
-  "$BIN" "$@" >>"$OUT/app.log" 2>&1 &
-  sleep "${LAUNCH_WAIT:-7}"
-  WIN=$(xdotool search --name "Space Scanner" | head -1)
-  xdotool windowsize "$WIN" "$W" "$H"; xdotool windowmove "$WIN" 0 0; sleep 2
+work=$(mktemp -d)
+app_pid=
+stop_app() {
+    if [[ -n $app_pid ]]; then
+        kill "$app_pid" 2>/dev/null || true
+        wait "$app_pid" 2>/dev/null || true
+        app_pid=
+    fi
 }
-resize() { W=$1; H=$2; xdotool windowsize "$WIN" "$W" "$H"; sleep 2; }
+cleanup() {
+    stop_app
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+unset WAYLAND_DISPLAY SPACE_UI_SHOT SPACE_UI_SIZE SPACE_UI_STATIC
+export HOME=${SPACE_FAKE_HOME:-$work/home}
+export XDG_RUNTIME_DIR="$work/run" XDG_CONFIG_HOME="$work/config"
+export XDG_DATA_HOME="$work/share" XDG_CACHE_HOME="$HOME/.cache" SPACE_CACHE_DIR="$work/index"
+export SPACE_RENDERER=${SPACE_RENDERER:-glow} LIBGL_ALWAYS_SOFTWARE=1
+mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME/spacescanner"
+chmod 700 "$XDG_RUNTIME_DIR"
+printf '{}\n' > "$XDG_CONFIG_HOME/spacescanner/settings.json"
+
+W=1280 H=800
+shot() {
+    kill -0 "$app_pid"
+    python3 - "$W" "$H" "$OUT/$1.png" <<'PY'
+import os, sys
+from PIL import ImageGrab
+w, h, path = sys.argv[1:]
+ImageGrab.grab(bbox=(0, 0, int(w), int(h)), xdisplay=os.environ['DISPLAY']).save(path)
+PY
+}
+click() { xdotool mousemove "$1" "$2" click 1; sleep "${3:-0.6}"; }
+key() { xdotool key --clearmodifiers "$1"; sleep 0.6; }
+resize() {
+    W=$1 H=$2
+    xdotool windowsize "$WIN" "$W" "$H"
+    xdotool windowmove "$WIN" 0 0
+    sleep 0.7
+}
+launch() {
+    stop_app
+    xdotool mousemove 1500 950
+    "$BIN" "$@" >>"$OUT/app.log" 2>&1 &
+    app_pid=$!
+    WIN=$(timeout 30 xdotool search --sync --onlyvisible --all --limit 1 --pid "$app_pid" --name 'Space Scanner')
+    xdotool windowfocus "$WIN"
+    resize "$W" "$H"
+    sleep "${LAUNCH_WAIT:-2}"
+}
 
 launch;                shot 01-scan
-launch "$SCAN";        sleep 4; shot 02-usage
-click 150 420;         shot 03-usage-selected
-click 1126 337;        shot 04-usage-queued           # Add to review (details panel)
+launch "$SCAN";        shot 02-usage
+click 155 220;         shot 03-usage-selected
+click 17 220;          shot 04-usage-queued
 resize 1000 700;       shot 05-usage-medium
 resize 760 560;        shot 06-usage-narrow-list
-click 91 84;           shot 07-usage-narrow-map       # List | Map toggle
-click 602 27;          shot 08-review                 # Review pill
-click 658 521;         shot 09-confirm                # Move to Trash… (confirmation, not confirmed)
-xdotool key Escape; sleep 1
-pkill -x space-scanner || true
+click 716 144          # Close the inspector before switching to the map.
+click 79 84;           shot 07-usage-narrow-map
+click 91 525;          shot 08-review
+key Escape
+click 680 531;         shot 09-confirm
+key Escape
 
-W=1280; H=800
-launch;                click "${CLEANUP_TAB_X:-372}" 27 "${CLEANUP_WAIT:-20}"; shot 10-cleanup
-click 58 255;          shot 11-cleanup-selected       # first category checkbox
-click 1126 292;        shot 12-review-wide            # Review N items
-pkill -x space-scanner || true
+W=1280 H=800
+launch;                sleep "${CLEANUP_WAIT:-3}"; shot 10-cleanup
+click 212 318;         shot 11-cleanup-selected
+click 90 766;          shot 12-review-wide
+key Escape
+click 1200 772;        shot 13-confirm-wide
+key Escape
 
-# 4. Shortcuts dialog and the More menu (with the language switch)
-W=1280; H=800
-launch;                xdotool key shift+slash; sleep 1.5; shot 14-shortcuts
-xdotool key Escape; sleep 1
+launch;                key shift+slash; shot 14-shortcuts
+key Escape
 click 1234 27;         shot 15-more-menu
-click 1100 213 1;      shot 16-language-menu          # Language submenu
-pkill -x space-scanner || true
+xdotool mousemove 1100 287; sleep 0.8; shot 16-language-menu
+WALKTHROUGH

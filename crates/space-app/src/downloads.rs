@@ -27,6 +27,7 @@ pub struct DownloadItem {
 
 #[derive(Default)]
 pub struct DownloadsState {
+    pub(crate) jump: crate::widgets::RowJump,
     pub loading: bool,
     pub open: bool,
     items: Vec<DownloadItem>,
@@ -42,6 +43,7 @@ impl DownloadsState {
     }
 
     pub fn set_items(&mut self, items: Vec<DownloadItem>) {
+        self.jump = Default::default();
         self.loading = false;
         self.selected = vec![false; items.len()];
         self.selected_count = 0;
@@ -143,6 +145,7 @@ impl DownloadsState {
         if removed.is_empty() || self.items.is_empty() {
             return;
         }
+        self.jump = Default::default();
         let mut kept_items = Vec::with_capacity(self.items.len());
         let mut kept_selected = Vec::with_capacity(self.items.len());
         let mut count = 0usize;
@@ -173,15 +176,35 @@ impl DownloadsState {
     }
 }
 
-/// Scan the user's `~/Downloads` folder for installers and large entries (excluding archives).
-pub fn scan_default_downloads() -> Vec<DownloadItem> {
-    let Some(home) = std::env::var_os("HOME") else {
+/// Resolve once so opening Folders and refreshing Quick Clean use the same target.
+pub fn user_folders() -> Option<&'static (PathBuf, PathBuf)> {
+    static PATHS: std::sync::OnceLock<Option<(PathBuf, PathBuf)>> = std::sync::OnceLock::new();
+    PATHS
+        .get_or_init(|| {
+            let dirs = directories::UserDirs::new()?;
+            let home = dirs.home_dir().to_path_buf();
+            let downloads = download_target(&home, dirs.download_dir());
+            Some((home, downloads))
+        })
+        .as_ref()
+}
+
+fn download_target(home: &Path, configured: Option<&Path>) -> PathBuf {
+    configured
+        .filter(|p| p.is_absolute() && p.parent().is_some() && *p != home)
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| home.join("Downloads"))
+}
+
+pub fn scan_default_downloads(stop: &std::sync::atomic::AtomicBool) -> Vec<DownloadItem> {
+    let Some((_, dir)) = user_folders() else {
         return Vec::new();
     };
     scan_downloads_dir(
-        &PathBuf::from(home).join("Downloads"),
+        dir,
         DEFAULT_MIN_INSTALLER_BYTES,
         DEFAULT_MIN_LARGE_BYTES,
+        stop,
     )
 }
 
@@ -191,7 +214,14 @@ pub fn scan_downloads_dir(
     dir: &Path,
     min_installer_bytes: u64,
     min_large_bytes: u64,
+    stop: &std::sync::atomic::AtomicBool,
 ) -> Vec<DownloadItem> {
+    if dir
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.is_symlink() || space_core::is_placeholder(&meta))
+    {
+        return Vec::new();
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -199,6 +229,9 @@ pub fn scan_downloads_dir(
     let mut items = Vec::new();
 
     for entry in entries.flatten() {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Vec::new();
+        }
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
@@ -207,7 +240,10 @@ pub fn scan_downloads_dir(
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
         };
-        if meta.file_type().is_symlink() || space_clean::safety::is_never_touch(&path) {
+        if meta.file_type().is_symlink()
+            || space_core::is_placeholder(&meta)
+            || space_clean::safety::is_never_touch(&path)
+        {
             continue;
         }
         let is_dir = meta.is_dir();
@@ -222,7 +258,7 @@ pub fn scan_downloads_dir(
             DownloadKind::LargeItem => min_large_bytes,
         };
         let bytes = if is_dir {
-            bounded_dir_bytes(&path, MAX_DIR_WALK_ENTRIES)
+            bounded_dir_bytes(&path, MAX_DIR_WALK_ENTRIES, stop)
         } else {
             entry_bytes(&meta)
         };
@@ -283,7 +319,7 @@ fn entry_bytes(meta: &std::fs::Metadata) -> u64 {
     meta.len()
 }
 
-fn bounded_dir_bytes(root: &Path, max_entries: usize) -> u64 {
+fn bounded_dir_bytes(root: &Path, max_entries: usize, stop: &std::sync::atomic::AtomicBool) -> u64 {
     let mut total = 0_u64;
     let mut visited = 0_usize;
     let mut stack = vec![root.to_path_buf()];
@@ -293,7 +329,7 @@ fn bounded_dir_bytes(root: &Path, max_entries: usize) -> u64 {
             continue;
         };
         for entry in entries.flatten() {
-            if visited >= max_entries {
+            if visited >= max_entries || stop.load(std::sync::atomic::Ordering::Relaxed) {
                 return total;
             }
             visited += 1;
@@ -303,12 +339,14 @@ fn bounded_dir_bytes(root: &Path, max_entries: usize) -> u64 {
             if ft.is_symlink() {
                 continue;
             }
+            let Ok(meta) = entry.metadata() else { continue };
+            if space_core::is_placeholder(&meta) {
+                return 0;
+            }
             if ft.is_dir() {
                 stack.push(entry.path());
             } else if ft.is_file() {
-                if let Ok(meta) = entry.metadata() {
-                    total = total.saturating_add(entry_bytes(&meta));
-                }
+                total = total.saturating_add(entry_bytes(&meta));
             }
         }
     }
@@ -328,6 +366,16 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!("space-downloads-{name}-{nanos}"))
+    }
+
+    #[test]
+    fn shortcuts_use_configured_downloads_and_never_scan_home_as_downloads() {
+        let home = unique_dir("home");
+        let custom = home.join("incoming");
+        assert_eq!(download_target(&home, Some(&custom)), custom);
+        for invalid in [None, Some(home.as_path()), Some(Path::new("relative"))] {
+            assert_eq!(download_target(&home, invalid), home.join("Downloads"));
+        }
     }
 
     #[test]
@@ -353,7 +401,8 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(dir.join("installer.dmg"), dir.join("alias.dmg")).unwrap();
 
-        let items = scan_downloads_dir(&dir, 100, 16_384);
+        assert!(scan_downloads_dir(&dir, 100, 16_384, &true.into()).is_empty());
+        let items = scan_downloads_dir(&dir, 100, 16_384, &false.into());
         let names: Vec<_> = items.iter().map(|i| i.name.as_str()).collect();
         assert!(names.contains(&"installer.dmg"));
         assert!(!names.contains(&"archive.tar.gz"));

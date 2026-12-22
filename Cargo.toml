@@ -13,7 +13,7 @@ space-core = { path = "crates/space-core" }
 space-clean = { path = "crates/space-clean" }
 serde = { version = "1", features = ["derive"] }
 bincode = "1.3"
-blake3 = "1"
+blake3 = { version = "1", features = ["rayon"] }
 directories = "5"
 thiserror = "2"
 crossbeam-channel = "0.5"
@@ -30,6 +30,7 @@ eframe = { version = "0.31", default-features = false, features = [
     "accesskit",
     "default_fonts",
     "wgpu",
+    "glow",
     "wayland",
     "x11",
     "persistence",

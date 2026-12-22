@@ -1,10 +1,8 @@
 //! Guided read-only inventory for AI coding agents and desktop AI assistants.
 
-use crate::scenario_common::{dev_project_roots, measure_path, user_home};
+use crate::scenario_common::{user_home, Coverage, Inventory};
 use serde::Serialize;
 use space_core::format_bytes;
-use std::collections::HashSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -38,6 +36,8 @@ pub struct AiEntry {
 
 #[derive(Debug, Serialize)]
 pub struct AiBloatReport {
+    #[serde(flatten)]
+    pub coverage: Coverage,
     pub total_disk_bytes: u64,
     pub safe_clean_disk_bytes: u64,
     pub review_disk_bytes: u64,
@@ -362,6 +362,7 @@ pub fn run(json: bool) -> Result<(), Box<dyn std::error::Error>> {
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
+    report.coverage.print_warnings();
 
     println!(
         "AI agents & assistants: {} total ({} safe-clean · {} review · {} preserve)",
@@ -398,7 +399,7 @@ pub fn run(json: bool) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 pub fn collect_report(home: &Path) -> AiBloatReport {
-    let mut seen_paths = HashSet::new();
+    let mut inventory = Inventory::default();
     let mut entries = Vec::new();
 
     for spec in HOME_CANDIDATES {
@@ -408,13 +409,13 @@ pub fn collect_report(home: &Path) -> AiBloatReport {
             spec.label.to_string(),
             spec.classification,
             spec.note.to_string(),
-            &mut seen_paths,
+            &mut inventory,
             &mut entries,
         );
     }
 
-    for root in dev_project_roots(home) {
-        scan_repo_claude_dirs(&root, 0, &mut seen_paths, &mut entries);
+    for root in inventory.dev_project_roots(home) {
+        scan_repo_claude_dirs(&root, 0, &mut inventory, &mut entries);
     }
 
     entries.sort_by(|a, b| {
@@ -444,6 +445,7 @@ pub fn collect_report(home: &Path) -> AiBloatReport {
     }
 
     AiBloatReport {
+        coverage: inventory.coverage,
         total_disk_bytes,
         safe_clean_disk_bytes,
         review_disk_bytes,
@@ -455,14 +457,14 @@ pub fn collect_report(home: &Path) -> AiBloatReport {
 fn scan_repo_claude_dirs(
     dir: &Path,
     depth: usize,
-    seen: &mut HashSet<PathBuf>,
+    inventory: &mut Inventory,
     entries: &mut Vec<AiEntry>,
 ) {
-    let Ok(read) = fs::read_dir(dir) else {
+    let Some(mut read) = inventory.read_dir(dir) else {
         return;
     };
-    for entry in read.flatten() {
-        let Ok(ft) = entry.file_type() else {
+    while let Some(entry) = inventory.next_entry(dir, &mut read) {
+        let Some(ft) = inventory.file_type(&entry) else {
             continue;
         };
         if !ft.is_dir() || ft.is_symlink() {
@@ -475,25 +477,25 @@ fn scan_repo_claude_dirs(
         }
         let path = entry.path();
         if name_str == ".claude" {
-            collect_claude_subtrees(&path, seen, entries);
+            collect_claude_subtrees(&path, inventory, entries);
             continue;
         }
         if depth < 2 && !name_str.starts_with('.') {
-            scan_repo_claude_dirs(&path, depth + 1, seen, entries);
+            scan_repo_claude_dirs(&path, depth + 1, inventory, entries);
         }
     }
 }
 
 fn collect_claude_subtrees(
     claude_dir: &Path,
-    seen: &mut HashSet<PathBuf>,
+    inventory: &mut Inventory,
     entries: &mut Vec<AiEntry>,
 ) {
-    let Ok(read) = fs::read_dir(claude_dir) else {
+    let Some(mut read) = inventory.read_dir(claude_dir) else {
         return;
     };
-    for entry in read.flatten() {
-        let Ok(ft) = entry.file_type() else {
+    while let Some(entry) = inventory.next_entry(claude_dir, &mut read) {
+        let Some(ft) = inventory.file_type(&entry) else {
             continue;
         };
         if !ft.is_dir() || ft.is_symlink() {
@@ -508,7 +510,7 @@ fn collect_claude_subtrees(
                 "Project .claude shared build target/cache".to_string(),
                 Classification::SafeClean,
                 "Regenerable build output inside repo .claude/".to_string(),
-                seen,
+                inventory,
                 entries,
             );
         } else if name_str == "worktrees" {
@@ -517,7 +519,7 @@ fn collect_claude_subtrees(
                 "Project .claude worktrees".to_string(),
                 Classification::Review,
                 "Agent git worktrees; confirm branches are merged before deleting".to_string(),
-                seen,
+                inventory,
                 entries,
             );
         }
@@ -529,14 +531,10 @@ fn record_entry(
     label: String,
     classification: Classification,
     note: String,
-    seen: &mut HashSet<PathBuf>,
+    inventory: &mut Inventory,
     entries: &mut Vec<AiEntry>,
 ) {
-    let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    if !seen.insert(canon) {
-        return;
-    }
-    let Some(stats) = measure_path(path) else {
+    let Some(stats) = inventory.measure_path(path) else {
         return;
     };
     if stats.disk_bytes == 0 && stats.apparent_bytes == 0 {

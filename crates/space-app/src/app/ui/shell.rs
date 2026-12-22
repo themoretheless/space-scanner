@@ -6,7 +6,7 @@ use super::Density;
 use crate::app::{Mode, SpaceApp};
 use crate::i18n::{t, Lang};
 use crate::icons::{self, Icon};
-use crate::theme::metrics::{APP_BAR_H, CONTROL_H, S2, S3, S4};
+use crate::theme::metrics::{APP_BAR_H, S2, S3, S4};
 use crate::theme::type_scale;
 use crate::theme::{ACCENT, BG, BORDER, MUTED, PANEL, PANEL_2, TEXT};
 use crate::widgets::{
@@ -14,6 +14,40 @@ use crate::widgets::{
 };
 
 impl SpaceApp {
+    pub(in crate::app) const ACCESS_TIP:&'static str="Allow access only to folders you want to scan. You can decline. Skipped folders make totals incomplete. After changing access, scan again.";
+
+    pub(super) fn first_run_access_tip(&mut self, ctx: &egui::Context) {
+        if !self.settings.access_tip_pending || self.any_modal_open() {
+            return;
+        }
+        egui::TopBottomPanel::top("access_tip")
+            .frame(
+                egui::Frame::new()
+                    .fill(PANEL_2())
+                    .inner_margin(egui::Margin::symmetric(S4 as i8, S2 as i8)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    icons::show(ui, Icon::Folder, 16., ACCENT());
+                    ui.strong(t("Folder access"));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add(secondary("Got it")).clicked() {
+                            self.settings.access_tip_pending = false;
+                            if self.review_path.is_none() {
+                                if let Err(err) = self.settings.try_save() {
+                                    self.show_error(crate::tr!(
+                                        "Could not save preferences · {}",
+                                        err
+                                    ));
+                                }
+                            }
+                        }
+                    });
+                });
+                ui.label(t(Self::ACCESS_TIP));
+            });
+    }
+
     pub(super) fn app_bar(&mut self, ctx: &egui::Context, d: Density) {
         let explore = self.mode == Mode::Explore && self.tree.is_some() && !self.choosing_target;
 
@@ -58,7 +92,12 @@ impl SpaceApp {
                             }
                         }
                         let search_w = if d == Density::Narrow { 130.0 } else { 200.0 };
-                        let budget = (ui.available_width() - search_w - 140.0 - S4).max(0.0);
+                        let controls = if self.filter.is_active() || !self.filter_draft.is_empty() {
+                            140.
+                        } else {
+                            94.
+                        };
+                        let budget = (ui.available_width() - search_w - controls - S4).max(0.0);
                         self.location(ui, budget);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             self.filter_menu(ui);
@@ -67,7 +106,11 @@ impl SpaceApp {
                     });
                 });
         }
-        if self.scan.is_some() {
+        if self.scan.is_some()
+            || self.jobs.folder.is_some()
+            || self.tm_cleaning
+            || (self.mode != Mode::Clean && (self.junk.loading || self.downloads.loading))
+        {
             egui::TopBottomPanel::top("scan_progress_bar")
                 .frame(
                     egui::Frame::new()
@@ -101,12 +144,20 @@ impl SpaceApp {
                     ui.spacing_mut().item_spacing.x = S2;
                     ui.label(
                         RichText::new(crate::i18n::bytes(total_bytes))
-                            .size(type_scale::LEAD)
+                            .size(type_scale::lead())
                             .monospace()
                             .strong()
                             .color(ACCENT()),
                     );
-                    ui.label(RichText::new(count_noun(n, "item")).color(TEXT()));
+                    let review = ui
+                        .add_enabled(
+                            idle,
+                            egui::Link::new(RichText::new(count_noun(n, "item")).color(TEXT())),
+                        )
+                        .on_hover_text(t("Review basket"));
+                    if review.clicked() {
+                        self.review_basket();
+                    }
                     if d != Density::Narrow {
                         ui.label(caption(
                             "· Space is released after emptying Trash in Finder.",
@@ -202,7 +253,7 @@ impl SpaceApp {
         let avail = (budget - 4.0 * 30.0 - 4.0 * S2).max(0.0);
         let crumbs = tree.breadcrumb_names(self.focus);
         let chain = tree.path_to(self.focus);
-        let font = egui::FontId::proportional(type_scale::BODY);
+        let font = egui::FontId::proportional(type_scale::body());
         let mut used = 0.0;
         let mut start = crumbs.len();
         for i in (0..crumbs.len()).rev() {
@@ -229,7 +280,7 @@ impl SpaceApp {
             }
             let here = i + 1 == crumbs.len();
             let text = RichText::new(&crumbs[i])
-                .size(type_scale::BODY)
+                .size(type_scale::body())
                 .color(if here { TEXT() } else { MUTED() });
             let text = if here { text.strong() } else { text };
             let width = if here {
@@ -255,169 +306,53 @@ impl SpaceApp {
         }
     }
 
-    fn search_box(&mut self, ui: &mut egui::Ui, width: f32) {
-        if !self.filter_draft.is_empty()
-            && icons::button(ui, Icon::Close, 28.0, "Clear search", true).clicked()
-        {
-            self.filter_draft.clear();
-            self.filter.query.clear();
-            self.filter.rebuild_regex();
-            self.filter_edited_at = None;
-            self.geom = None;
-        }
-        let edit = ui.add_sized(
-            [width, CONTROL_H - 2.0],
-            egui::TextEdit::singleline(&mut self.filter_draft)
-                .margin(egui::vec2(8.0, 5.0))
-                .hint_text(
-                    RichText::new(t(if width < 190.0 {
-                        "Search"
-                    } else {
-                        "Search this scan  ⌘F"
-                    }))
-                    .color(MUTED()),
-                ),
-        );
-        if self.focus_filter {
-            edit.request_focus();
-            self.focus_filter = false;
-        }
-        if edit.changed() {
-            self.filter_edited_at = Some(std::time::Instant::now());
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(
-                    self.settings.flags.debounce_filter_ms + 10,
-                ));
-        }
-    }
-
-    fn filter_menu(&mut self, ui: &mut egui::Ui) {
-        let count = self.filter.active_count();
-        let label = if count > 0 {
-            crate::tr!("Filter ({})", count)
-        } else {
-            t("Filter").to_string()
-        };
-        let color = if count > 0 { ACCENT() } else { TEXT() };
-        ui.menu_button(RichText::new(label).color(color), |ui| {
-            ui.set_min_width(280.0);
-            if ui
-                .checkbox(&mut self.filter.use_regex, t("Regex"))
-                .changed()
-            {
-                self.filter.query = self.filter_draft.clone();
-                self.filter.rebuild_regex();
-                self.filter_edited_at = None;
-                self.geom = None;
-            }
-            if self.filter.regex_invalid {
-                ui.label(
-                    RichText::new(t("Invalid regex syntax"))
-                        .size(type_scale::CAPTION)
-                        .color(crate::theme::DANGER()),
-                );
-            }
-            if ui
-                .checkbox(&mut self.filter.only_dirs, t("Folders only"))
-                .changed()
-            {
-                self.geom = None;
-            }
-            ui.separator();
-            ui.label(caption("File extensions"));
-            ui.horizontal_wrapped(|ui| {
-                for ext in ["zip", "dmg", "mp4", "mov", "pkg", "iso", "log", "cache"] {
-                    let active = self.filter.exts.iter().any(|x| x.eq_ignore_ascii_case(ext));
-                    if ui.selectable_label(active, format!(".{ext}")).clicked() {
-                        if let Some(pos) = self
-                            .filter
-                            .exts
-                            .iter()
-                            .position(|x| x.eq_ignore_ascii_case(ext))
-                        {
-                            self.filter.exts.remove(pos);
-                        } else {
-                            self.filter.exts.push(ext.to_string());
-                        }
-                        self.geom = None;
-                    }
-                }
-            });
-            ui.horizontal(|ui| {
-                let r = ui.add_sized(
-                    [120.0, 26.0],
-                    egui::TextEdit::singleline(&mut self.ext_draft)
-                        .hint_text(t("Add ext (e.g. dmg)")),
-                );
-                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if (enter || ui.button(t("Add")).clicked()) && !self.ext_draft.trim().is_empty() {
-                    let clean = self
-                        .ext_draft
-                        .trim()
-                        .trim_start_matches('.')
-                        .to_ascii_lowercase();
-                    if !clean.is_empty() && !self.filter.exts.iter().any(|x| x == &clean) {
-                        self.filter.exts.push(clean);
-                        self.geom = None;
-                    }
-                    self.ext_draft.clear();
-                }
-            });
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.label(caption("Min MB"));
-                if ui
-                    .add_sized(
-                        [68.0, 26.0],
-                        egui::TextEdit::singleline(&mut self.min_mb_draft),
-                    )
-                    .changed()
-                {
-                    let mb: u64 = self.min_mb_draft.trim().parse().unwrap_or(0);
-                    self.filter.min_size = mb.saturating_mul(1024 * 1024);
-                    self.geom = None;
-                }
-                ui.label(caption("Max MB"));
-                if ui
-                    .add_sized(
-                        [68.0, 26.0],
-                        egui::TextEdit::singleline(&mut self.max_mb_draft),
-                    )
-                    .changed()
-                {
-                    self.filter.max_size = self
-                        .max_mb_draft
-                        .trim()
-                        .parse::<u64>()
-                        .ok()
-                        .map(|mb| mb.saturating_mul(1024 * 1024));
-                    self.geom = None;
-                }
-            });
-            ui.separator();
-            if ui
-                .add_enabled(
-                    self.filter.is_active(),
-                    egui::Button::new(t("Reset filter")),
-                )
-                .clicked()
-            {
-                self.reset_filters();
-                ui.close_menu();
-            }
-        });
-    }
-
     fn scan_progress(&mut self, ui: &mut egui::Ui) {
-        if self.scan.is_none() {
+        if let Some(token) = &self.jobs.snapshots {
+            crate::app::jobs::stop_button(ui, token);
+        }
+        if self.mode != Mode::Clean
+            && (self.junk.loading || self.downloads.loading)
+            && ui.add(secondary("Stop quick clean")).clicked()
+        {
+            self.cancel_quick();
+        }
+        if self.scan.is_none() && self.jobs.folder.is_none() {
             return;
         }
         if ui
             .add(secondary("Cancel").min_size(egui::vec2(0.0, 30.0)))
             .clicked()
         {
-            if let Some(s) = &self.scan {
-                s.cancel();
+            self.cancel_folder();
+            return;
+        }
+        if self.jobs.folder.is_some() {
+            ui.add(egui::Label::new(caption(&self.status)).truncate());
+            return;
+        }
+        if let Some(scan) = self.scan.as_ref() {
+            let paused = scan.is_paused();
+            if ui
+                .add(secondary(if paused { "Resume" } else { "Pause" }))
+                .clicked()
+            {
+                if paused {
+                    scan.resume()
+                } else {
+                    scan.pause()
+                }
+                self.announcements.scan = Some(
+                    t(if paused {
+                        "Scan resumed."
+                    } else {
+                        "Scan paused."
+                    })
+                    .into(),
+                );
+            }
+            if scan.is_paused() {
+                ui.label(caption("Scan paused."));
+                return;
             }
         }
         let text = match &self.progress {
@@ -429,31 +364,58 @@ impl SpaceApp {
             None => t("Starting scan…").to_string(),
         };
         ui.add(egui::Label::new(caption(text)).truncate());
+        let fraction = self.progress.as_ref().and_then(|p| p.estimated_fraction());
         ui.add(
-            egui::ProgressBar::new(0.0)
+            egui::ProgressBar::new(fraction.unwrap_or(0.0))
                 .desired_width(56.0)
                 .desired_height(4.0)
-                .animate(true),
+                .animate(fraction.is_none()),
         );
     }
 
     fn status_note(&mut self, ui: &mut egui::Ui) {
-        if self.status.is_empty() || ui.available_width() < 120.0 {
+        if ui.available_width() < 120. {
             return;
         }
-        let hover = if self.last_delete_errors.is_empty() {
-            self.status.clone()
-        } else {
-            let mut full = self.status.clone();
-            full.push('\n');
-            for err in self.last_delete_errors.iter().take(12) {
-                full.push_str("\n• ");
-                full.push_str(err);
+        if self.mode == Mode::Explore && !self.choosing_target {
+            if let Some(tree) = self.tree.as_ref() {
+                if let Some(node) = tree.try_node(self.focus) {
+                    let width = (ui.available_width() * 0.35).min(180.);
+                    ui.add_sized(
+                        [width, 20.],
+                        egui::Label::new(caption(&node.name).strong()).truncate(),
+                    )
+                    .on_hover_ui(|ui| {
+                        ui.label(tree.path_string(self.focus));
+                    });
+                }
             }
-            full
-        };
-        ui.add(egui::Label::new(caption(&self.status)).truncate())
-            .on_hover_text(hover);
+        }
+        if self.status.is_empty() {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if !self.recovery.items.is_empty()
+            && ui.available_width() > 240.0
+            && ui
+                .add_enabled(
+                    !self.recovery.pending && !self.busy,
+                    egui::Button::new(t("Put Back in Finder…")).small(),
+                )
+                .on_hover_text(t(
+                    "Select the moved items in Trash, then choose File → Put Back in Finder.",
+                ))
+                .clicked()
+        {
+            self.select_trashed_items();
+        }
+        if !self.delete_report.errors.is_empty() && ui.small_button(t("Errors…")).clicked() {
+            self.delete_report.open = true;
+        }
+        ui.add(
+            egui::Label::new(caption(&self.status).color(self.status_color(MUTED()))).truncate(),
+        )
+        .on_hover_text(&self.status);
     }
 
     fn more_menu(&mut self, ui: &mut egui::Ui) {
@@ -461,10 +423,7 @@ impl SpaceApp {
             ui.set_min_width(220.0);
             if ui.button(t("Choose folder…  ⌘O")).clicked() {
                 ui.close_menu();
-                if let Some(path) = rfd::FileDialog::new().pick_folder() {
-                    self.choosing_target = false;
-                    self.start_scan(path, false);
-                }
+                self.request_file_dialog(crate::app::FileAction::Scan);
             }
             let idle = self.scan.is_none() && !self.busy;
             let can_rescan = match self.mode {
@@ -472,7 +431,11 @@ impl SpaceApp {
                 Mode::Explore => self.tree.is_some() && idle,
             };
             if ui
-                .add_enabled(can_rescan, egui::Button::new(t("Rescan everything  ⌘R")))
+                .add_enabled(
+                    can_rescan,
+                    egui::Button::new(t("Rescan everything"))
+                        .shortcut_text(self.settings.bindings.label(crate::app::Shortcut::Rescan)),
+                )
                 .clicked()
             {
                 match self.mode {
@@ -487,7 +450,11 @@ impl SpaceApp {
                         && !self.choosing_target
                         && self.tree.is_some()
                         && idle,
-                    egui::Button::new(t("Rescan this folder")),
+                    egui::Button::new(t("Rescan this folder")).shortcut_text(
+                        self.settings
+                            .bindings
+                            .label(crate::app::Shortcut::RescanFolder),
+                    ),
                 )
                 .clicked()
             {
@@ -501,12 +468,57 @@ impl SpaceApp {
                 self.copy_focus_path(ui.ctx());
                 ui.close_menu();
             }
+            if self.mode == Mode::Explore
+                && !self.choosing_target
+                && ui
+                    .add_enabled(
+                        idle && self.parent_target().is_some(),
+                        egui::Button::new(t("Select parent  ⌘↑")),
+                    )
+                    .clicked()
+            {
+                self.select_parent();
+                ui.close_menu();
+            }
             if ui.button(t("Go to folder…  ⌘L")).clicked() {
                 self.open_goto_dialog();
                 ui.close_menu();
             }
             ui.menu_button(t("Export"), |ui| {
                 let has_tree = self.tree.is_some();
+                if ui
+                    .add_enabled(has_tree, egui::Button::new(t("HTML report…")))
+                    .clicked()
+                {
+                    self.export_html();
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(has_tree, egui::Button::new(t("Copy email summary")))
+                    .on_hover_text(t("Only totals and scan time are copied"))
+                    .clicked()
+                {
+                    self.copy_email_body(ui.ctx());
+                    ui.close_menu();
+                }
+                let has_selection = has_tree
+                    && self.mode == Mode::Explore
+                    && !self.choosing_target
+                    && (self.selected.is_some() || !self.selected_set.is_empty());
+                if ui
+                    .add_enabled(has_selection, egui::Button::new(t("Selection CSV…")))
+                    .clicked()
+                {
+                    self.export_selection(None);
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(has_selection, egui::Button::new(t("Copy selection as TSV")))
+                    .clicked()
+                {
+                    self.export_selection(Some(ui.ctx()));
+                    ui.close_menu();
+                }
                 if ui
                     .add_enabled(has_tree, egui::Button::new(t("Children CSV…")))
                     .clicked()
@@ -528,20 +540,23 @@ impl SpaceApp {
                     self.export_tsv();
                     ui.close_menu();
                 }
-                if ui
-                    .add_enabled(has_tree, egui::Button::new(t("Summary JSON…")))
-                    .clicked()
-                {
-                    self.export_json_shallow();
-                    ui.close_menu();
-                }
-                if ui
-                    .add_enabled(has_tree, egui::Button::new(t("Full tree JSON…")))
-                    .clicked()
-                {
-                    self.export_json_full();
-                    ui.close_menu();
-                }
+                ui.add_enabled_ui(has_tree && self.json_writer.is_none(), |ui| {
+                    for (full, label) in [(false, "Summary JSON…"), (true, "Full tree JSON…")] {
+                        if ui.button(t(label)).clicked() {
+                            self.export_json(full, false);
+                            ui.close_menu();
+                        }
+                    }
+                    ui.menu_button(t("Compressed JSON"), |ui| {
+                        for (full, label) in [(false, "Summary JSON…"), (true, "Full tree JSON…")]
+                        {
+                            if ui.button(t(label)).clicked() {
+                                self.export_json(full, true);
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                });
                 if ui
                     .add_enabled(has_tree, egui::Button::new(t("Sunburst SVG…")))
                     .clicked()
@@ -550,7 +565,7 @@ impl SpaceApp {
                     ui.close_menu();
                 }
                 if ui.button(t("Map PNG screenshot…")).clicked() {
-                    self.request_png_screenshot(ui.ctx());
+                    self.request_file_dialog(crate::app::FileAction::Screenshot);
                     ui.close_menu();
                 }
                 if ui
@@ -559,6 +574,21 @@ impl SpaceApp {
                 {
                     self.export_basket_list();
                     ui.close_menu();
+                }
+                #[cfg(target_os = "macos")]
+                if let Some(file) = &self.last_exported_file {
+                    let name = file.path.file_name().unwrap_or_default().to_string_lossy();
+                    if ui
+                        .add_sized(
+                            [232., 26.],
+                            egui::Button::new(format!("AirDrop · {name}…")).truncate(),
+                        )
+                        .on_hover_text(file.path.display().to_string())
+                        .clicked()
+                    {
+                        self.airdrop_last_export();
+                        ui.close_menu();
+                    }
                 }
                 #[cfg(target_os = "macos")]
                 if ui.button(t("Share…")).clicked() {
@@ -571,8 +601,28 @@ impl SpaceApp {
                 self.open_rules_panel();
                 ui.close_menu();
             }
-            if ui.button(t("Local snapshots…")).clicked() {
+            if cfg!(target_os = "macos") && ui.button(t("Local snapshots…")).clicked() {
                 self.open_tm_panel();
+                ui.close_menu();
+            }
+            #[cfg(target_os = "macos")]
+            if !self.recovery.items.is_empty()
+                && ui
+                    .add_enabled(
+                        !self.recovery.pending && idle,
+                        egui::Button::new(t("Restore last Trash move in Finder…")),
+                    )
+                    .on_hover_text(t(
+                        "Select the moved items in Trash, then choose File → Put Back in Finder.",
+                    ))
+                    .clicked()
+            {
+                self.select_trashed_items();
+                ui.close_menu();
+            }
+            if !self.delete_report.errors.is_empty() && ui.button(t("Deletion report…")).clicked()
+            {
+                self.delete_report.open = true;
                 ui.close_menu();
             }
             if ui.button(t("Open Trash")).clicked() {
@@ -611,6 +661,18 @@ impl SpaceApp {
                     }
                 }
             });
+            let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+            if ui
+                .button(t(if fullscreen {
+                    "Exit full screen  F11"
+                } else {
+                    "Enter full screen  F11"
+                }))
+                .clicked()
+            {
+                Self::toggle_fullscreen(ui.ctx());
+                ui.close_menu();
+            }
             if ui.button(t("Keyboard shortcuts  ?")).clicked() {
                 self.show_shortcuts = true;
                 ui.close_menu();
@@ -637,8 +699,9 @@ fn tab(
     enabled: bool,
     hint: &str,
 ) -> egui::Response {
+    let id = egui::Id::new(("workspace-tab", label));
     let label = t(label);
-    let font = egui::FontId::proportional(type_scale::BODY);
+    let font = egui::FontId::proportional(type_scale::body());
     let text_w = text_width(ui, label, font.clone());
     let size = egui::vec2(12.0 + 16.0 + 8.0 + text_w + 14.0, 32.0);
     let sense = if enabled {
@@ -646,7 +709,8 @@ fn tab(
     } else {
         egui::Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let (_, rect) = ui.allocate_space(size);
+    let resp = ui.interact(rect, id, sense);
     let hovered = resp.hovered() && enabled;
     let color = if !enabled {
         MUTED().gamma_multiply(0.5)
@@ -687,6 +751,18 @@ fn tab(
         font,
         color,
     );
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, enabled, on, label)
+    });
+    ui.ctx().accesskit_node_builder(id, |n| {
+        n.set_role(egui::accesskit::Role::Tab);
+        n.clear_toggled();
+        n.set_selected(on);
+        n.set_description(t(hint));
+    });
+    if resp.has_focus() {
+        crate::theme::paint_focus_ring(painter, rect);
+    }
     resp.on_hover_text(t(hint))
 }
 
@@ -706,6 +782,6 @@ fn brand(ui: &mut egui::Ui, with_name: bool) {
         .collect();
     p.add(egui::Shape::line(arc, egui::Stroke::new(5.0_f32, blue)));
     if with_name {
-        ui.label(RichText::new("Space").size(type_scale::LEAD).strong());
+        ui.label(RichText::new("Space").size(type_scale::lead()).strong());
     }
 }

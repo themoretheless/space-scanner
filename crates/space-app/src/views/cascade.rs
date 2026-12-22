@@ -1,13 +1,10 @@
 //! Cascade (icicle): stacked horizontal bands by depth, width ∝ size, cached layout geometry.
 
-use egui::{pos2, Align2, FontId, Rect, Sense, Stroke, Ui, Vec2};
+use egui::{pos2, FontId, Rect, Sense, Stroke, Ui, Vec2};
 use space_core::NodeId;
 
-use crate::theme::{self, MUTED, TEXT};
-use crate::views::{
-    child_ids, quantize_pos, quantize_px, theme_bits, truncate, CascadeBand, DrawCtx, GeomCache,
-    GeomKey, ViewAction,
-};
+use crate::theme;
+use crate::views::{child_ids, CascadeBand, DrawCtx, GeomCache, GeomKey, ViewAction};
 
 pub fn draw(ui: &mut Ui, ctx: &mut DrawCtx<'_>) -> ViewAction {
     let mut action = ViewAction::none();
@@ -16,6 +13,9 @@ pub fn draw(ui: &mut Ui, ctx: &mut DrawCtx<'_>) -> ViewAction {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, theme::PANEL());
 
+    if rect.width() < 16. || rect.height() < 24. {
+        return action;
+    }
     let max_depth = (ctx.cascade_depth as usize).clamp(2, 8);
     let max_row_h = ((rect.height() - 8.0) / max_depth as f32).max(24.0);
     let row_h = ctx
@@ -24,18 +24,11 @@ pub fn draw(ui: &mut Ui, ctx: &mut DrawCtx<'_>) -> ViewAction {
         .min(max_row_h)
         .max(24.0);
 
-    let key = GeomKey {
-        view: 3,
-        focus: ctx.focus,
-        mode: ctx.mode,
-        filter: ctx.filter_hash,
-        selected: None,
-        x: quantize_pos(rect.left()),
-        y: quantize_pos(rect.top()),
-        w: quantize_px(rect.width()),
-        h: quantize_px(rect.height()),
-        view_opts: ((max_depth as u64) << 16) | ((row_h.round() as u64) << 8) | theme_bits(),
-    };
+    let key = GeomKey::new(
+        ctx,
+        rect,
+        super::Geometry::Bands(max_depth, row_h.round() as u16),
+    );
 
     let need_rebuild = match ctx.geom.as_ref() {
         Some(GeomCache::Cascade { key: k, .. }) => *k != key,
@@ -71,7 +64,7 @@ pub fn draw(ui: &mut Ui, ctx: &mut DrawCtx<'_>) -> ViewAction {
         return action;
     };
 
-    if bands.len() == 1 && ctx.filter.is_active() {
+    if bands.len() == 1 && ctx.filter.is_active() && child_ids(ctx, ctx.focus).is_empty() {
         super::empty_filter_prompt(ui, rect, &mut action);
         return action;
     }
@@ -82,13 +75,14 @@ pub fn draw(ui: &mut Ui, ctx: &mut DrawCtx<'_>) -> ViewAction {
         let node = tree.node(band.id);
         let color = if band.depth == 0 {
             theme::PANEL_2()
+        } else if theme::ChartPalette::active() != theme::ChartPalette::Default {
+            band.color
         } else {
-            band.color.gamma_multiply(1.0 - band.depth as f32 * 0.08)
+            theme::PANEL().lerp_to_gamma(band.color, 1.0 - band.depth as f32 * 0.08)
         };
         let is_hov = ctx.hovered == Some(band.id);
-        let is_sel = ctx.selected == Some(band.id)
-            || ctx.selected_set.contains(&band.id)
-            || ctx.review.contains(&band.id);
+        let is_sel = ctx.selected == Some(band.id) || ctx.selected_set.contains(&band.id);
+        let queued = ctx.review.contains(&band.id);
         let hov_t =
             ui.ctx()
                 .animate_bool_with_time(ui.id().with(("cas_hov", band.id.0)), is_hov, t_hov);
@@ -119,38 +113,57 @@ pub fn draw(ui: &mut Ui, ctx: &mut DrawCtx<'_>) -> ViewAction {
             egui::StrokeKind::Inside,
         );
 
-        if band.rect.width() > 40.0 {
-            painter.text(
-                band.rect.left_center() + Vec2::new(8.0, -7.0),
-                Align2::LEFT_CENTER,
-                truncate(&node.name, ((band.rect.width() / 7.0) as usize).max(4)),
-                FontId::proportional(theme::type_scale::CAPTION),
-                TEXT(),
-            );
-            painter.text(
-                band.rect.left_center() + Vec2::new(8.0, 8.0),
-                Align2::LEFT_CENTER,
-                if band.depth == 0 && node.parent.is_some() {
-                    crate::tr!(
-                        "{}  ·  click to go up",
-                        crate::i18n::bytes(node.size(ctx.mode))
-                    )
-                } else {
+        let label_width = draw.width() - if queued { 34. } else { 16. };
+        if label_width > 24. {
+            let ink = theme::ink_on(color);
+            let layout = |text| {
+                let mut job = egui::text::LayoutJob::simple_singleline(
+                    text,
+                    FontId::proportional(theme::type_scale::caption()),
+                    ink,
+                );
+                job.wrap = egui::text::TextWrapping::truncate_at_width(label_width);
+                painter.layout_job(job)
+            };
+            let label = layout(crate::i18n::node_label(node).into_owned());
+            let size = layout(if band.depth == 0 && node.parent.is_some() {
+                crate::tr!(
+                    "{}  ·  click to go up",
                     crate::i18n::bytes(node.size(ctx.mode))
-                },
-                FontId::proportional(theme::type_scale::CAPTION),
-                MUTED(),
-            );
+                )
+            } else {
+                crate::i18n::bytes(node.size(ctx.mode))
+            });
+            let both = label.size().y + size.size().y;
+            let show_size = !size.elided && both <= draw.height() - 2.;
+            let height = if show_size { both } else { label.size().y };
+            let origin = draw.left_center() + Vec2::new(8., -height / 2.);
+            if show_size {
+                painter.galley(origin + Vec2::new(0., label.size().y), size, ink);
+            }
+            if height <= draw.height() {
+                painter.galley(origin, label, ink);
+            }
         }
 
+        if queued && draw.width() >= 21. && draw.height() >= 21. {
+            super::queue_badge(&painter, draw.right_center() - Vec2::new(10., 0.));
+        }
         let resp = ui.interact(band.rect, ui.id().with(("cas", band.id.0)), Sense::click());
         if resp.has_focus() {
             theme::paint_focus_ring(&painter, draw);
         }
-        let a11y_name = node.name.clone();
+        let a11y_name = crate::i18n::node_label(node);
         resp.widget_info(move || {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, a11y_name.as_str())
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, a11y_name.as_ref())
         });
+        super::describe_node(
+            &resp,
+            ctx.tree,
+            band.id,
+            ctx.mode,
+            ctx.selected == Some(band.id) || ctx.selected_set.contains(&band.id),
+        );
         if resp.clicked() {
             super::click_map_node(
                 ctx.tree,
@@ -169,11 +182,26 @@ pub fn draw(ui: &mut Ui, ctx: &mut DrawCtx<'_>) -> ViewAction {
         if resp.hovered() {
             action.hover = Some(band.id);
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            resp.on_hover_ui(|ui| super::node_hover_ui(ui, ctx.tree, band.id, ctx.focus, ctx.mode));
+            resp.on_hover_ui(|ui| super::node_hover_ui(ui, ctx, band.id, false));
         }
     }
 
     action
+}
+
+// Preserve the space occupied by hidden bands instead of shifting or stretching siblings.
+fn band_rect(parent: Rect, row_h: f32, start: u128, end: u128, total: u128) -> Option<Rect> {
+    let edge = |offset: u128| {
+        parent.left() + parent.width() * (offset.min(total) as f64 / total.max(1) as f64) as f32
+    };
+    let x = edge(start);
+    let right = edge(end) - 2.0;
+    (right - x >= 4.0).then(|| {
+        Rect::from_min_size(
+            pos2(x, parent.top() + row_h),
+            Vec2::new(right - x, row_h - 4.),
+        )
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -196,18 +224,17 @@ fn layout_children(
     }
     let total = kids
         .iter()
-        .map(|id| ctx.tree.node(*id).size(ctx.mode))
-        .sum::<u64>()
-        .max(1);
-    let y = parent_rect.top() + row_h;
-    let mut x = parent_rect.left();
-    let width = parent_rect.width();
+        .map(|id| u128::from(ctx.tree.node(*id).size(ctx.mode)))
+        .sum::<u128>();
+    let mut offset = 0;
 
     let mut prev_color: Option<egui::Color32> = None;
     for (i, &id) in kids.iter().take(64).enumerate() {
-        let frac = ctx.tree.node(id).size(ctx.mode) as f32 / total as f32;
-        let w = (width * frac).max(2.0);
-        let r = Rect::from_min_size(pos2(x, y), Vec2::new(w - 2.0, row_h - 4.0));
+        let start = offset;
+        offset += u128::from(ctx.tree.node(id).size(ctx.mode));
+        let Some(r) = band_rect(parent_rect, row_h, start, offset, total) else {
+            continue;
+        };
         let node = ctx.tree.node(id);
         let mut avoid = vec![parent_color];
         if let Some(p) = prev_color {
@@ -221,12 +248,20 @@ fn layout_children(
             depth,
             color,
         });
-        if node.is_dir && w > 24.0 {
+        if node.is_dir && r.width() > 22.0 {
             layout_children(ctx, id, r, color, depth + 1, max_depth, row_h, out);
         }
-        x += w;
-        if x > parent_rect.right() {
-            break;
-        }
     }
+}
+
+#[test]
+fn thin_bands_do_not_steal_width_or_create_inverted_hit_boxes() {
+    let parent = Rect::from_min_size(pos2(30., 4.), Vec2::new(100., 28.));
+    for i in 0..60 {
+        assert!(band_rect(parent, 32., i, i + 1, 1000).is_none());
+    }
+    let last = band_rect(parent, 32., 60, 1000, 1000).unwrap();
+    assert_eq!((last.left(), last.right()), (36., 128.));
+    assert!(band_rect(parent, 32., 0, 0, 0).is_none());
+    assert_eq!(band_rect(parent, 32., 0, 6, 100).unwrap().width(), 4.);
 }

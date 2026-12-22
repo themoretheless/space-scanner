@@ -1,10 +1,8 @@
 //! Guided read-only inventory for browser caches, AI models, and Electron/CEF app caches.
 
-use crate::scenario_common::{measure_path, user_home};
+use crate::scenario_common::{user_home, Coverage, Inventory};
 use serde::Serialize;
 use space_core::format_bytes;
-use std::collections::HashSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -39,6 +37,8 @@ pub struct BrowserEntry {
 
 #[derive(Debug, Serialize)]
 pub struct BrowsersElectronReport {
+    #[serde(flatten)]
+    pub coverage: Coverage,
     pub total_disk_bytes: u64,
     pub safe_cache_disk_bytes: u64,
     pub review_disk_bytes: u64,
@@ -55,6 +55,7 @@ pub fn run(json: bool) -> Result<(), Box<dyn std::error::Error>> {
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
+    report.coverage.print_warnings();
 
     println!(
         "Browsers & Electron/CEF apps: {} total ({} safe-cache · {} review · {} preserve-profile)",
@@ -83,7 +84,7 @@ pub fn run(json: bool) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 pub fn collect_report(home: &Path) -> BrowsersElectronReport {
-    let mut seen = HashSet::new();
+    let mut inventory = Inventory::default();
     let mut entries = Vec::new();
 
     // 1. Browser profile / root trees across macOS, Linux, and Windows layouts.
@@ -133,11 +134,11 @@ pub fn collect_report(home: &Path) -> BrowsersElectronReport {
 
     for (app, rel) in chromium_roots {
         let root = home.join(rel);
-        if !root.is_dir() {
+        if !inventory.is_dir(&root) {
             continue;
         }
-        inspect_chromium_root(app, &root, &mut seen, &mut entries);
-        scan_bak_siblings(app, &root, &mut seen, &mut entries);
+        inspect_chromium_root(app, &root, &mut inventory, &mut entries);
+        scan_bak_siblings(app, &root, &mut inventory, &mut entries);
     }
 
     // 2. OS Caches & updaters.
@@ -241,7 +242,7 @@ pub fn collect_report(home: &Path) -> BrowsersElectronReport {
             &home.join(rel),
             *class,
             note,
-            &mut seen,
+            &mut inventory,
             &mut entries,
         );
     }
@@ -254,14 +255,14 @@ pub fn collect_report(home: &Path) -> BrowsersElectronReport {
         home.join("AppData/Local"),
     ];
     for parent in electron_parents {
-        if !parent.is_dir() {
+        if !inventory.is_dir(&parent) {
             continue;
         }
-        let Ok(read) = fs::read_dir(&parent) else {
+        let Some(mut read) = inventory.read_dir(&parent) else {
             continue;
         };
-        for child in read.flatten() {
-            let Ok(ft) = child.file_type() else {
+        while let Some(child) = inventory.next_entry(&parent, &mut read) {
+            let Some(ft) = inventory.file_type(&child) else {
                 continue;
             };
             if !ft.is_dir() || ft.is_symlink() {
@@ -290,16 +291,16 @@ pub fn collect_report(home: &Path) -> BrowsersElectronReport {
                     &app_dir.join(sub),
                     BrowserClass::SafeCache,
                     note,
-                    &mut seen,
+                    &mut inventory,
                     &mut entries,
                 );
             }
             let parts = app_dir.join("Partitions");
-            if parts.is_dir() {
-                if let Ok(p_read) = fs::read_dir(&parts) {
-                    for part in p_read.flatten() {
+            if inventory.is_dir(&parts) {
+                if let Some(mut p_read) = inventory.read_dir(&parts) {
+                    while let Some(part) = inventory.next_entry(&parts, &mut p_read) {
                         let p_dir = part.path();
-                        if !p_dir.is_dir() {
+                        if !inventory.is_dir(&p_dir) {
                             continue;
                         }
                         for (sub, note) in [
@@ -313,7 +314,7 @@ pub fn collect_report(home: &Path) -> BrowsersElectronReport {
                                 &p_dir.join(sub),
                                 BrowserClass::SafeCache,
                                 note,
-                                &mut seen,
+                                &mut inventory,
                                 &mut entries,
                             );
                         }
@@ -351,6 +352,7 @@ pub fn collect_report(home: &Path) -> BrowsersElectronReport {
     }
 
     BrowsersElectronReport {
+        coverage: inventory.coverage,
         total_disk_bytes,
         safe_cache_disk_bytes,
         review_disk_bytes,
@@ -378,7 +380,7 @@ fn is_browser_parent(name: &str) -> bool {
 fn inspect_chromium_root(
     app: &str,
     root: &Path,
-    seen: &mut HashSet<PathBuf>,
+    inventory: &mut Inventory,
     entries: &mut Vec<BrowserEntry>,
 ) {
     let top_targets: &[(&str, &'static str, BrowserClass, &str)] = &[
@@ -462,19 +464,19 @@ fn inspect_chromium_root(
         ),
     ];
     for (sub, kind, class, note) in top_targets {
-        push_if_sized(app, kind, &root.join(sub), *class, note, seen, entries);
+        push_if_sized(app, kind, &root.join(sub), *class, note, inventory, entries);
     }
 
-    let Ok(read) = fs::read_dir(root) else {
+    let Some(mut read) = inventory.read_dir(root) else {
         return;
     };
-    for child in read.flatten() {
+    while let Some(child) = inventory.next_entry(root, &mut read) {
         let name = child.file_name().to_string_lossy().to_string();
         if name != "Default" && !name.starts_with("Profile ") {
             continue;
         }
         let prof = child.path();
-        if !prof.is_dir() {
+        if !inventory.is_dir(&prof) {
             continue;
         }
         for (sub, kind, class, note) in [
@@ -545,7 +547,7 @@ fn inspect_chromium_root(
                 "Site WebStorage data (preserved)",
             ),
         ] {
-            push_if_sized(app, kind, &prof.join(sub), class, note, seen, entries);
+            push_if_sized(app, kind, &prof.join(sub), class, note, inventory, entries);
         }
     }
 }
@@ -553,7 +555,7 @@ fn inspect_chromium_root(
 fn scan_bak_siblings(
     app: &str,
     root: &Path,
-    seen: &mut HashSet<PathBuf>,
+    inventory: &mut Inventory,
     entries: &mut Vec<BrowserEntry>,
 ) {
     let Some(parent) = root.parent() else {
@@ -563,10 +565,10 @@ fn scan_bak_siblings(
         return;
     };
     let prefix = format!("{base_name}.bak");
-    let Ok(read) = fs::read_dir(parent) else {
+    let Some(mut read) = inventory.read_dir(parent) else {
         return;
     };
-    for child in read.flatten() {
+    while let Some(child) = inventory.next_entry(parent, &mut read) {
         let name = child.file_name().to_string_lossy().to_string();
         if name.starts_with(&prefix) {
             push_if_sized(
@@ -575,7 +577,7 @@ fn scan_bak_siblings(
                 &child.path(),
                 BrowserClass::Review,
                 "Old browser profile .bak snapshot — verify profile works before removing",
-                seen,
+                inventory,
                 entries,
             );
         }
@@ -588,16 +590,10 @@ fn push_if_sized(
     path: &Path,
     class: BrowserClass,
     note: &str,
-    seen: &mut HashSet<PathBuf>,
+    inventory: &mut Inventory,
     entries: &mut Vec<BrowserEntry>,
 ) {
-    let Ok(canon) = path.canonicalize() else {
-        return;
-    };
-    if !seen.insert(canon) {
-        return;
-    }
-    let Some(stats) = measure_path(path) else {
+    let Some(stats) = inventory.measure_path(path) else {
         return;
     };
     if stats.disk_bytes < MIN_ENTRY_BYTES {

@@ -5,6 +5,7 @@ use eframe::egui::{self, Color32, Painter, Pos2, Rect, Shape, Stroke};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Icon {
+    Copy,
     Scan,
     Usage,
     Cleanup,
@@ -41,6 +42,11 @@ pub fn paint(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
         ));
     };
     match icon {
+        Icon::Copy => {
+            closed(&[(8., 8.), (20., 8.), (20., 21.), (8., 21.)]);
+            line(&[(5., 16.), (3., 16.), (3., 3.), (15., 3.), (15., 5.)]);
+        }
+
         Icon::Scan => {
             painter.circle_stroke(p(12.0, 12.0), 8.0 * unit, stroke);
             painter.circle_stroke(p(12.0, 12.0), 3.0 * unit, stroke);

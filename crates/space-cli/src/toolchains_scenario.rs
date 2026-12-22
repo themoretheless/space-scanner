@@ -1,10 +1,8 @@
 //! Guided read-only inventory for developer toolchains, SDKs, package caches, and E2E browsers.
 
-use crate::scenario_common::{measure_path, user_home};
+use crate::scenario_common::{user_home, Coverage, Inventory};
 use serde::Serialize;
 use space_core::format_bytes;
-use std::collections::HashSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -38,6 +36,8 @@ pub struct ToolchainEntry {
 
 #[derive(Debug, Serialize)]
 pub struct DevToolchainsReport {
+    #[serde(flatten)]
+    pub coverage: Coverage,
     pub total_disk_bytes: u64,
     pub safe_cache_disk_bytes: u64,
     pub review_disk_bytes: u64,
@@ -54,6 +54,7 @@ pub fn run(json: bool) -> Result<(), Box<dyn std::error::Error>> {
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
+    report.coverage.print_warnings();
 
     println!(
         "Developer toolchains & SDKs: {} total ({} safe-cache · {} review · {} preserve)",
@@ -82,21 +83,21 @@ pub fn run(json: bool) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 pub fn collect_report(home: &Path) -> DevToolchainsReport {
-    let mut seen = HashSet::new();
+    let mut inventory = Inventory::default();
     let mut entries = Vec::new();
 
     // Per-toolchain rustup installations (broken out individually so oldest unused versions stand out).
     let toolchains_dir = home.join(".rustup/toolchains");
-    if toolchains_dir.is_dir() {
-        if let Ok(read) = fs::read_dir(&toolchains_dir) {
-            for child in read.flatten() {
-                if child.path().is_dir() {
+    if inventory.is_dir(&toolchains_dir) {
+        if let Some(mut read) = inventory.read_dir(&toolchains_dir) {
+            while let Some(child) = inventory.next_entry(&toolchains_dir, &mut read) {
+                if inventory.is_dir(&child.path()) {
                     push_entry(
                         "rustup toolchain",
                         &child.path(),
                         ToolchainClass::Review,
                         "Inspect `rustup toolchain list`; remove old versions via `rustup toolchain uninstall <name>`",
-                        &mut seen,
+                        &mut inventory,
                         &mut entries,
                     );
                 }
@@ -337,7 +338,14 @@ pub fn collect_report(home: &Path) -> DevToolchainsReport {
     ];
 
     for (tool, rel, class, hint) in home_specs {
-        push_entry(tool, &home.join(rel), *class, hint, &mut seen, &mut entries);
+        push_entry(
+            tool,
+            &home.join(rel),
+            *class,
+            hint,
+            &mut inventory,
+            &mut entries,
+        );
     }
 
     // System-prefix Homebrew/Linuxbrew trees (only inspected if present).
@@ -374,7 +382,14 @@ pub fn collect_report(home: &Path) -> DevToolchainsReport {
         ),
     ];
     for (tool, abs, class, hint) in sys_specs {
-        push_entry(tool, Path::new(abs), *class, hint, &mut seen, &mut entries);
+        push_entry(
+            tool,
+            Path::new(abs),
+            *class,
+            hint,
+            &mut inventory,
+            &mut entries,
+        );
     }
 
     entries.sort_by(|a, b| {
@@ -404,6 +419,7 @@ pub fn collect_report(home: &Path) -> DevToolchainsReport {
     }
 
     DevToolchainsReport {
+        coverage: inventory.coverage,
         total_disk_bytes,
         safe_cache_disk_bytes,
         review_disk_bytes,
@@ -417,16 +433,10 @@ fn push_entry(
     path: &Path,
     class: ToolchainClass,
     reclaim_hint: &'static str,
-    seen: &mut HashSet<PathBuf>,
+    inventory: &mut Inventory,
     entries: &mut Vec<ToolchainEntry>,
 ) {
-    let Ok(canon) = path.canonicalize() else {
-        return;
-    };
-    if !seen.insert(canon) {
-        return;
-    }
-    let Some(stats) = measure_path(path) else {
+    let Some(stats) = inventory.measure_path(path) else {
         return;
     };
     if stats.disk_bytes < MIN_ENTRY_BYTES {

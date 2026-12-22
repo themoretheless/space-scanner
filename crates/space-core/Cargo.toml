@@ -9,6 +9,9 @@ description = "Fast filesystem space indexing and cache"
 bench = ["dep:airbug-bench"]
 
 [dependencies]
+flate2 = "1"
+tempfile = { workspace=true }
+globset = "0.4"
 serde = { workspace = true }
 bincode = { workspace = true }
 blake3 = { workspace = true }
@@ -24,6 +27,9 @@ serde_json = { workspace = true }
 regex-automata = { workspace = true }
 airbug-bench = { workspace = true, optional = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
@@ -31,3 +37,6 @@ libc = { workspace = true }
 name = "scan"
 harness = false
 required-features = ["bench"]
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }

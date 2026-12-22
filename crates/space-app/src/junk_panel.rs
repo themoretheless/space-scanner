@@ -89,6 +89,7 @@ struct SortedCatCache {
 
 #[derive(Default)]
 pub struct JunkPanelState {
+    pub(crate) jump: widgets::RowJump,
     pub open: bool,
     pub loading: bool,
     report: Option<JunkReport>,
@@ -170,6 +171,29 @@ fn badge(risk: u8) -> (&'static str, Color32, &'static str) {
 }
 
 impl JunkPanelState {
+    pub(crate) fn show_finding(&mut self, path: &Path) -> bool {
+        let Some((index, finding)) = self.report.as_ref().and_then(|r| {
+            r.scan
+                .findings
+                .iter()
+                .enumerate()
+                .find(|(_, f)| !f.report_only && f.path == path)
+        }) else {
+            return false;
+        };
+        let group = if is_safe_finding(finding) {
+            self.safe_open = true;
+            JunkGroup::Safe
+        } else {
+            self.review_open = true;
+            JunkGroup::Review
+        };
+        self.open = true;
+        self.expanded_cat = Some((group, finding.category.clone()));
+        self.jump = widgets::RowJump::to(index);
+        true
+    }
+
     pub fn report(&self) -> Option<&ScanReport> {
         self.report.as_ref().map(|report| &report.scan)
     }
@@ -215,6 +239,7 @@ impl JunkPanelState {
     }
 
     pub fn open_and_scan(&mut self) {
+        self.jump = Default::default();
         self.open = true;
         self.loading = true;
         self.error = None;
@@ -228,6 +253,7 @@ impl JunkPanelState {
 
     /// Replace the active scan report, preselecting only `Safe` findings.
     pub fn set_report(&mut self, mut report: ScanReport) {
+        self.jump = Default::default();
         self.loading = false;
         self.scan_started = None;
         self.safe_open = false;
@@ -268,6 +294,7 @@ impl JunkPanelState {
 
     /// Prune trashed/missing paths in-place, preserving user selection choices on survivors.
     pub fn remove_paths(&mut self, removed: &[PathBuf]) {
+        self.jump = Default::default();
         if removed.is_empty() {
             return;
         }
@@ -624,7 +651,7 @@ pub(crate) fn group_card(
             let right_edge = rect.right() - 40.0;
             let size_g = p.layout_no_wrap(
                 crate::i18n::bytes(total_bytes),
-                egui::FontId::monospace(type_scale::LEAD),
+                egui::FontId::monospace(type_scale::lead()),
                 if selected_count > 0 { ACCENT() } else { TEXT() },
             );
             let count_text = if selected_count > 0 && selected_count < total_count {
@@ -634,7 +661,7 @@ pub(crate) fn group_card(
             };
             let count_g = p.layout_no_wrap(
                 count_text,
-                egui::FontId::proportional(type_scale::CAPTION),
+                egui::FontId::proportional(type_scale::caption()),
                 if selected_count > 0 {
                     ACCENT()
                 } else {
@@ -659,14 +686,14 @@ pub(crate) fn group_card(
 
             let badge_g = p.layout_no_wrap(
                 badge_label.to_owned(),
-                egui::FontId::proportional(type_scale::CAPTION),
+                egui::FontId::proportional(type_scale::caption()),
                 badge_color,
             );
             let badge_w = badge_g.size().x + 14.0;
             let title_max_w = (text_max_w - badge_w - 8.0).max(40.0);
             let mut title_job = egui::text::LayoutJob::simple_singleline(
                 title.to_owned(),
-                egui::FontId::proportional(type_scale::LEAD),
+                egui::FontId::proportional(type_scale::lead()),
                 TEXT(),
             );
             title_job.wrap = egui::text::TextWrapping::truncate_at_width(title_max_w);
@@ -695,7 +722,7 @@ pub(crate) fn group_card(
 
             let mut sub_job = egui::text::LayoutJob::simple_singleline(
                 subtitle.to_owned(),
-                egui::FontId::proportional(type_scale::CAPTION),
+                egui::FontId::proportional(type_scale::caption()),
                 MUTED(),
             );
             sub_job.wrap = egui::text::TextWrapping::truncate_at_width(text_max_w);
@@ -873,7 +900,7 @@ fn draw_group_categories(
 
         let size_g = p.layout_no_wrap(
             crate::i18n::bytes(cat.bytes),
-            egui::FontId::monospace(type_scale::MONO),
+            egui::FontId::monospace(type_scale::mono()),
             TEXT(),
         );
         let size_x = rect.right() - 10.0 - size_g.size().x;
@@ -888,7 +915,7 @@ fn draw_group_categories(
             let (risk_label, risk_color, _) = badge(cat.risk);
             let risk_g = p.layout_no_wrap(
                 t(risk_label).to_owned(),
-                egui::FontId::proportional(type_scale::CAPTION),
+                egui::FontId::proportional(type_scale::caption()),
                 risk_color,
             );
             let rx = right_limit - risk_g.size().x - 4.0;
@@ -912,7 +939,7 @@ fn draw_group_categories(
         };
         let mut job = egui::text::LayoutJob::simple_singleline(
             line,
-            egui::FontId::proportional(type_scale::BODY),
+            egui::FontId::proportional(type_scale::body()),
             TEXT(),
         );
         job.wrap = egui::text::TextWrapping::truncate_at_width(max_w);
@@ -988,6 +1015,7 @@ fn draw_group_categories(
                     &mut state.selection,
                     state.sort_key,
                     reveal,
+                    &mut state.jump,
                     delete_now,
                 );
                 ui.add_space(4.0);
@@ -1171,6 +1199,7 @@ fn draw_finding_rows(
     selection: &mut Selection,
     sort_key: FindingSortKey,
     reveal: &mut Option<PathBuf>,
+    jump: &mut widgets::RowJump,
     delete_now: &mut Option<Vec<Finding>>,
 ) {
     let spacing = ui.spacing().item_spacing.y;
@@ -1180,10 +1209,21 @@ fn draw_finding_rows(
         .y
         .max(ui.spacing().icon_width)
         .max(24.0)
-        .max(ui.fonts(|fonts| fonts.row_height(&egui::FontId::monospace(type_scale::MONO))));
+        .max(ui.fonts(|fonts| fonts.row_height(&egui::FontId::monospace(type_scale::mono()))));
     let stride = row_height + spacing;
     let total_height = (indices.len() as f32 * stride - spacing).max(0.0);
     let (_, rows_rect) = ui.allocate_space(egui::vec2(ui.available_width(), total_height));
+    // Resolve against the active sort before clipping the virtual rows.
+    if jump.pending {
+        if let Some(offset) = indices.iter().position(|&id| Some(id) == jump.target) {
+            let rect = egui::Rect::from_min_size(
+                rows_rect.min + egui::vec2(0., offset as f32 * stride),
+                egui::vec2(rows_rect.width(), row_height),
+            );
+            ui.scroll_to_rect(rect, Some(Align::Center));
+            jump.pending = false;
+        }
+    }
     let visible = visible_rows(rows_rect, ui.clip_rect(), stride, indices.len());
     let visible_rect = egui::Rect::from_min_max(
         egui::pos2(
@@ -1202,8 +1242,8 @@ fn draw_finding_rows(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let mono_font = egui::FontId::monospace(type_scale::MONO);
-    let cap_font = egui::FontId::proportional(type_scale::CAPTION);
+    let mono_font = egui::FontId::monospace(type_scale::mono());
+    let cap_font = egui::FontId::proportional(type_scale::caption());
     let size_col_w = widgets::text_width(ui, "1023.99 GiB", mono_font.clone())
         .max(widgets::text_width(ui, "1023,99 ГиБ", mono_font.clone()))
         .ceil()
@@ -1224,7 +1264,7 @@ fn draw_finding_rows(
         let age_text = finding
             .modified_unix
             .map(|ts| crate::i18n::age(now_unix.saturating_sub(ts)));
-        rows_ui.allocate_ui_with_layout(
+        let row_result = rows_ui.allocate_ui_with_layout(
             egui::vec2(rows_rect.width(), row_height),
             Layout::left_to_right(Align::Center),
             |ui| {
@@ -1275,7 +1315,7 @@ fn draw_finding_rows(
                         egui::Label::new(
                             RichText::new(&path)
                                 .monospace()
-                                .size(type_scale::MONO)
+                                .size(type_scale::mono())
                                 .color(MUTED()),
                         )
                         .truncate()
@@ -1301,6 +1341,9 @@ fn draw_finding_rows(
                 });
             },
         );
+        if jump.target == Some(index) {
+            jump.show(ui, row_result.response.rect);
+        }
     }
 }
 

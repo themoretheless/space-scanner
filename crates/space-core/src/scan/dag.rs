@@ -32,6 +32,7 @@ pub(crate) struct DirRec {
     pub parent: usize,
     pub name: String,
     pub raw_name: Option<Box<[u8]>>,
+    pub birthtime_unix: Option<std::num::NonZeroU64>,
     pub mtime_unix: u64,
 }
 
@@ -41,6 +42,7 @@ pub(crate) struct FileRec {
     pub raw_name: Option<Box<[u8]>>,
     pub apparent: u64,
     pub allocated: u64,
+    pub birthtime_unix: Option<std::num::NonZeroU64>,
     pub mtime_unix: u64,
     pub dev_ino: Option<(u64, u64)>,
 }
@@ -256,6 +258,15 @@ pub(crate) fn allocated_bytes(meta: &std::fs::Metadata) -> u64 {
     {
         meta.len()
     }
+}
+
+pub(crate) fn birthtime_secs(meta: &std::fs::Metadata) -> Option<std::num::NonZeroU64> {
+    let elapsed = meta
+        .created()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    std::num::NonZeroU64::new(elapsed.as_secs())
 }
 
 pub(crate) fn mtime_secs(meta: &std::fs::Metadata) -> u64 {

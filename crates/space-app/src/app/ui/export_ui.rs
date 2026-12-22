@@ -8,23 +8,19 @@ use space_core::export;
 use crate::app::SpaceApp;
 use crate::largest_files::InsightTab;
 
+fn report_language() -> export::ReportLanguage {
+    match crate::i18n::get() {
+        crate::i18n::Lang::En => export::ReportLanguage::En,
+        crate::i18n::Lang::Ru => export::ReportLanguage::Ru,
+    }
+}
+
 impl SpaceApp {
     fn save_text_export(&mut self, default_name: &str, contents: String) {
-        let Some(path) = rfd::FileDialog::new()
-            .set_file_name(default_name)
-            .save_file()
-        else {
-            return;
-        };
-        match std::fs::write(&path, contents) {
-            Ok(()) => {
-                self.status = crate::tr!("Saved {}", path.display());
-                self.last_exported_file = Some(path);
-            }
-            Err(e) => {
-                self.status = crate::tr!("Export failed: {}", e);
-            }
-        }
+        self.request_file_dialog(crate::app::FileAction::Export {
+            name: default_name.to_owned(),
+            bytes: contents.into_bytes(),
+        });
     }
 
     pub(super) fn export_children_csv(&mut self) {
@@ -48,7 +44,12 @@ impl SpaceApp {
         self.save_text_export("largest-files.csv", csv);
     }
 
-    pub(super) fn export_insights_csv(&mut self, ids: &[space_core::NodeId]) {
+    pub(super) fn export_insights_csv(&mut self, listing: &crate::app::caches::ContentsListing) {
+        if let Some(h) = &listing.histogram {
+            self.save_text_export("sizes.csv", h.csv());
+            return;
+        }
+        let ids = &listing.ids;
         let Some(tree) = self.tree.clone() else {
             return;
         };
@@ -65,6 +66,39 @@ impl SpaceApp {
         }
     }
 
+    /// The highlighted rows are distinct from the cross-tab removal queue.
+    /// Keep order and export exactly those rows, without expanding folders.
+    pub(in crate::app) fn export_selection(&mut self, clipboard: Option<&egui::Context>) {
+        let Some(tree) = &self.tree else {
+            return;
+        };
+        let mut seen = std::collections::HashSet::new();
+        let ids: Vec<_> = self
+            .selected_set
+            .iter()
+            .copied()
+            .chain(self.selected)
+            .filter(|&id| {
+                seen.insert(id)
+                    && tree
+                        .try_node(id)
+                        .is_some_and(|n| id == tree.root || n.parent.is_some())
+            })
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        if let Some(ctx) = clipboard {
+            ctx.copy_text(export::nodes_tsv(tree, &ids, self.size_mode));
+            self.status = crate::tr!("Copied {} selected rows", ids.len());
+        } else {
+            self.save_text_export(
+                "selection.csv",
+                export::rows_csv(tree, &ids, self.size_mode),
+            );
+        }
+    }
+
     pub(super) fn export_tsv(&mut self) {
         let Some(tree) = self.tree.clone() else {
             return;
@@ -75,22 +109,43 @@ impl SpaceApp {
         self.save_text_export("folder-contents.tsv", tsv);
     }
 
-    pub(super) fn export_json_shallow(&mut self) {
-        let Some(tree) = self.tree.clone() else {
+    pub(in crate::app) fn copy_email_body(&mut self, ctx: &egui::Context) {
+        let Some(tree) = self.tree.as_ref() else {
             return;
         };
-        let json = export::json_shallow(&tree, self.focus, self.size_mode, 200);
-        self.save_text_export("folder-summary.json", json);
+        let text = export::email_body(tree, self.focus, self.size_mode, report_language());
+        if !text.is_empty() {
+            ctx.copy_text(text);
+            self.status = crate::i18n::t("Summary copied without file or folder names").into();
+        }
     }
 
-    pub(super) fn export_json_full(&mut self) {
+    pub(in crate::app) fn export_html(&mut self) {
+        let Some(tree) = self.tree.as_ref() else {
+            return;
+        };
+        let language = report_language();
+        let html = export::report_html(tree, self.focus, self.size_mode, 200, language);
+        self.save_text_export("storage-report.html", html);
+    }
+
+    pub(in crate::app) fn export_json(&mut self, full: bool, gzip: bool) {
+        if self.json_writer.is_some() {
+            return;
+        }
         let Some(tree) = self.tree.clone() else {
             return;
         };
-        match export::json_full(&tree) {
-            Ok(json) => self.save_text_export("space-tree.json", json),
-            Err(e) => self.status = crate::tr!("Export failed: {}", e),
-        }
+        let scope = if full {
+            export::JsonScope::Full
+        } else {
+            export::JsonScope::Summary {
+                dir: self.focus,
+                mode: self.size_mode,
+                limit: 200,
+            }
+        };
+        self.request_file_dialog(crate::app::FileAction::Json { tree, scope, gzip });
     }
 
     pub(super) fn export_sunburst_svg(&mut self) {
@@ -120,15 +175,52 @@ impl SpaceApp {
         self.save_text_export("trash-basket.csv", out);
     }
 
-    pub(super) fn request_png_screenshot(&mut self, ctx: &egui::Context) {
-        let Some(path) = rfd::FileDialog::new()
-            .set_file_name("space-map.png")
-            .save_file()
-        else {
+    /// `SPACE_UI_SHOT=/abs/out.png` renders one settled frame, saves it through
+    /// the same writer the Finder export uses, and closes the window. A review on
+    /// a host without screen-recording permission can still see the real UI.
+    /// `SPACE_UI_SHOT_DELAY` (seconds, default 2) lets a scan finish first.
+    pub(in crate::app) fn dev_screenshot(&mut self, ctx: &egui::Context) {
+        let Some(path) = &self.review_path else {
             return;
         };
-        self.pending_screenshot = Some(path);
+        // A review shot of a chosen size must not depend on the geometry the window server or
+        // the last interactive run restored, so the viewport is resized once here.
+        let sized = egui::Id::new("space_dev_shot_sized");
+        if !ctx
+            .data(|data| data.get_temp::<bool>(sized))
+            .unwrap_or(false)
+        {
+            if let Some([width, height]) = crate::review_size() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(width, height)));
+            }
+            ctx.data_mut(|data| data.insert_temp(sized, true));
+            ctx.request_repaint();
+            return;
+        }
+        let requested = egui::Id::new("space_dev_shot_requested");
+        if ctx
+            .data(|data| data.get_temp::<bool>(requested))
+            .unwrap_or(false)
+        {
+            // The writer clears the slot once the PNG is on disk.
+            if self.pending_screenshot.is_none() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            return;
+        }
+        let delay = std::env::var("SPACE_UI_SHOT_DELAY")
+            .ok()
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+            .unwrap_or(2.0);
+        if ctx.input(|input| input.time) < delay {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            return;
+        }
+        self.pending_screenshot = Some(path.clone());
         ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+        ctx.data_mut(|data| data.insert_temp(requested, true));
+        ctx.request_repaint();
     }
 
     pub(in crate::app) fn handle_screenshot_events(&mut self, ctx: &egui::Context) {
@@ -150,10 +242,10 @@ impl SpaceApp {
         match write_png(&path, &image) {
             Ok(()) => {
                 self.status = crate::tr!("Saved {}", path.display());
-                self.last_exported_file = Some(path);
+                self.last_exported_file = crate::app::shared_file::SharedFile::capture(path);
             }
             Err(e) => {
-                self.status = crate::tr!("Export failed: {}", e);
+                self.show_error(crate::tr!("Export failed: {}", e));
             }
         }
     }
@@ -162,8 +254,9 @@ impl SpaceApp {
     pub(super) fn share_report_macos(&mut self) {
         let target = self
             .last_exported_file
-            .clone()
-            .filter(|p| p.exists())
+            .as_ref()
+            .and_then(|file| file.current())
+            .map(Path::to_owned)
             .or_else(|| {
                 let tree = self.tree.as_ref()?;
                 let share_dir =
@@ -183,12 +276,29 @@ impl SpaceApp {
                 Some(path)
             });
         let Some(path) = target else {
-            self.status =
-                crate::i18n::t("Nothing to share yet — export or scan a folder first.").into();
+            self.show_error(
+                crate::i18n::t("Nothing to share yet — export or scan a folder first.").into(),
+            );
             return;
         };
         if !self.present_share_sheet(&path) {
-            self.status = crate::tr!("Share sheet unavailable — saved at {}", path.display());
+            self.show_error(crate::tr!(
+                "Share sheet unavailable — saved at {}",
+                path.display()
+            ));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn airdrop_last_export(&mut self) {
+        let Some(file) = self.last_exported_file.as_ref().and_then(|f| f.current()) else {
+            self.show_error(crate::i18n::t("File missing or changed. Export it again.").into());
+            return;
+        };
+        if let Some(service) = crate::app::shared_file::present_airdrop(file) {
+            self.active_share_picker = Some(service);
+        } else {
+            self.show_error(crate::tr!("AirDrop unavailable · {}", file.display()));
         }
     }
 
@@ -198,7 +308,7 @@ impl SpaceApp {
         use objc2::runtime::AnyObject;
         use objc2::{AnyThread, MainThreadMarker};
         use objc2_app_kit::{NSApplication, NSSharingServicePicker};
-        use objc2_foundation::{NSArray, NSPoint, NSRect, NSRectEdge, NSSize, NSString, NSURL};
+        use objc2_foundation::{NSPoint, NSRect, NSRectEdge, NSSize};
 
         let Some(mtm) = MainThreadMarker::new() else {
             return false;
@@ -210,10 +320,9 @@ impl SpaceApp {
         let Some(view) = window.contentView() else {
             return false;
         };
-        let path_str = NSString::from_str(&path.to_string_lossy());
-        let url = NSURL::fileURLWithPath(&path_str);
-        let obj: Retained<AnyObject> = Retained::into_super(Retained::into_super(url));
-        let items = NSArray::from_retained_slice(&[obj]);
+        let Some(items) = crate::app::shared_file::items(path) else {
+            return false;
+        };
         let picker = unsafe {
             NSSharingServicePicker::initWithItems(NSSharingServicePicker::alloc(), &items)
         };

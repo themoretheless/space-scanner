@@ -386,7 +386,7 @@ impl Scanner {
                 .iter()
                 .map(|id| {
                     let node = tree.node(*id);
-                    json!({"node_id":id.0,"display_path":(!node.synthetic).then(|| tree.path_string(*id)),"name":node.name,"is_dir":node.is_dir,"synthetic":node.synthetic,"apparent_bytes":node.apparent_size,"allocated_bytes":node.allocated_size,"files":node.file_count,"child_count":node.children.len()})
+                    json!({"node_id":id.0,"display_path":(!node.synthetic).then(|| tree.path_string(*id)),"name":node.name,"is_dir":node.is_dir,"synthetic":node.synthetic,"permission_denied":node.permission_denied,"apparent_bytes":node.apparent_size,"allocated_bytes":node.allocated_size,"files":node.file_count,"child_count":node.children.len()})
                 })
                 .collect();
             Ok(

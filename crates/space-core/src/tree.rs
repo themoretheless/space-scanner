@@ -16,26 +16,61 @@ pub enum SizeMode {
     OnDisk,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Node {
-    pub name: String,
-    /// Logical size (sum of file lengths / subtree).
-    pub apparent_size: u64,
-    /// Allocated on-disk size (st_blocks*512), hardlink-deduped in scan.
-    pub allocated_size: u64,
-    /// Descendant file count (dirs count nested files; files are 1).
-    pub file_count: u64,
-    pub is_dir: bool,
-    /// Aggregated placeholder for small files, not a filesystem path.
-    pub synthetic: bool,
-    #[serde(default)]
-    pub mtime_unix: u64,
-    /// Children pre-sorted by allocated_size desc at scan time.
-    pub children: Vec<NodeId>,
-    pub parent: Option<NodeId>,
+// Use the actual ordered record fields for both serde and the cache fingerprint.
+// Documentation, whitespace and default values do not affect the wire format.
+macro_rules! cache_record {
+    ($(#[$attr:meta])* pub struct $name:ident { $($(#[$field_attr:meta])* pub $field:ident: $ty:ty,)* })=>{
+        $(#[$attr])*
+        pub struct $name {
+            $($(#[$field_attr])* pub $field:$ty,)*
+        }
+
+        impl $name {
+            pub(crate) const WIRE_FIELDS:&'static str = concat!(stringify!($name),"{",$(stringify!($field),":",stringify!($ty),",",)*"}");
+        }
+    }
+}
+
+cache_record! {
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    pub struct Node {
+        pub name: String,
+        /// Logical size (sum of file lengths / subtree).
+        pub apparent_size: u64,
+        /// Allocated on-disk size (st_blocks*512), hardlink-deduped in scan.
+        pub allocated_size: u64,
+        /// Descendant file count (dirs count nested files; files are 1).
+        pub file_count: u64,
+        pub is_dir: bool,
+        /// Aggregated placeholder for small files, not a filesystem path.
+        pub synthetic: bool,
+        /// Access was denied somewhere in this directory. Totals can be incomplete.
+        #[serde(default)]
+        pub permission_denied: bool,
+        #[serde(default)]
+        pub mtime_unix: u64,
+        /// Creation time where available. Unix ctime is a metadata-change time.
+        #[serde(default)]
+        pub birthtime_unix:Option<std::num::NonZeroU64>,
+        /// Children pre-sorted by allocated_size desc at scan time.
+        pub children: Vec<NodeId>,
+        pub parent: Option<NodeId>,
+    }
 }
 
 impl Node {
+    pub fn extension(&self) -> &str {
+        if self.is_dir || self.synthetic {
+            ""
+        } else {
+            file_ext(&self.name)
+        }
+    }
+
+    pub fn can_review(&self) -> bool {
+        self.parent.is_some() && !self.synthetic && !self.permission_denied
+    }
+
     pub fn size(&self, mode: SizeMode) -> u64 {
         match mode {
             SizeMode::Apparent => self.apparent_size,
@@ -44,27 +79,39 @@ impl Node {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SpaceTree {
-    pub root_path: String,
-    pub nodes: Vec<Node>,
-    pub root: NodeId,
-    pub scanned_at_unix: u64,
-    pub item_count: u64,
-    pub skipped_errors: u64,
-    /// Files encountered with link count > 1. Used to preserve exact
-    /// allocated-size accounting during incremental subtree rescans.
-    pub hardlink_candidates: u64,
-    pub hardlinks_deduped: u64,
-    /// Bounded sample of directories/subpaths skipped during scan.
-    #[serde(default)]
-    pub skipped_roots: Vec<String>,
-    /// Exact raw filesystem bytes for `root` and any node whose `name` was
-    /// NFC-normalized or lossily UTF-8 decoded. Sparse: empty on ASCII/NFC trees.
-    #[serde(default)]
-    pub raw_root_bytes: Option<Box<[u8]>>,
-    #[serde(default)]
-    pub raw_names: HashMap<u32, Box<[u8]>>,
+cache_record! {
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    pub struct SpaceTree {
+        /// Digest of the scanned volume, used to reject stale asynchronous saves.
+        #[serde(default)]
+        pub volume_key:Option<[u8;16]>,
+        /// Depth relative to the root. Directory totals are partial when limited.
+        #[serde(default)]
+        pub max_depth:Option<u16>,
+        /// Whether the reader allowed dot-prefixed entries. Unknown for a
+        /// legacy tree or a tree assembled under different policies.
+        #[serde(default)]
+        pub include_hidden:Option<bool>,
+        pub root_path: String,
+        pub nodes: Vec<Node>,
+        pub root: NodeId,
+        pub scanned_at_unix: u64,
+        pub item_count: u64,
+        pub skipped_errors: u64,
+        /// Files encountered with link count > 1. Used to preserve exact
+        /// allocated-size accounting during incremental subtree rescans.
+        pub hardlink_candidates: u64,
+        pub hardlinks_deduped: u64,
+        /// Bounded sample of directories/subpaths skipped during scan.
+        #[serde(default)]
+        pub skipped_roots: Vec<String>,
+        /// Exact raw filesystem bytes for `root` and any node whose `name` was
+        /// NFC-normalized or lossily UTF-8 decoded. Sparse: empty on ASCII/NFC trees.
+        #[serde(default)]
+        pub raw_root_bytes: Option<Box<[u8]>>,
+        #[serde(default)]
+        pub raw_names: HashMap<u32, Box<[u8]>>,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +126,64 @@ pub struct ExtGroup {
     pub ext: String,
     pub total_bytes: u64,
     pub file_count: u64,
+}
+
+/// An optional, snapshot-scoped side table. The interactive insights worker
+/// retains it, while one-shot aggregate queries need not allocate member lists.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExtensionIndex {
+    buckets: HashMap<String, ExtensionBucket>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ExtensionBucket {
+    ids: Vec<NodeId>,
+    on_disk: u64,
+    apparent: u64,
+}
+
+impl ExtensionIndex {
+    /// All individual files in this snapshot, omitting synthetic aggregates.
+    pub fn files(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.buckets.values().flat_map(|b| b.ids.iter().copied())
+    }
+
+    pub fn members(&self, ext: &str) -> &[NodeId] {
+        let mut scratch = String::new();
+        self.buckets
+            .get(ascii_lowercase(ext.trim_start_matches('.'), &mut scratch))
+            .map_or(&[], |b| b.ids.as_slice())
+    }
+
+    pub fn groups(&self, mode: SizeMode, limit: usize) -> Vec<ExtGroup> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let groups = self
+            .buckets
+            .iter()
+            .map(|(ext, b)| ExtGroup {
+                ext: ext.clone(),
+                total_bytes: match mode {
+                    SizeMode::OnDisk => b.on_disk,
+                    SizeMode::Apparent => b.apparent,
+                },
+                file_count: b.ids.len() as u64,
+            })
+            .collect();
+        rank_extensions(groups, limit)
+    }
+}
+
+fn rank_extensions(mut groups: Vec<ExtGroup>, limit: usize) -> Vec<ExtGroup> {
+    sort_prefix(&mut groups, limit, |a, b| {
+        b.total_bytes
+            .cmp(&a.total_bytes)
+            .then_with(|| b.file_count.cmp(&a.file_count))
+            .then_with(|| a.ext.cmp(&b.ext))
+    });
+    groups
 }
 
 #[derive(Debug, Clone, Default)]
@@ -96,6 +201,14 @@ pub struct FindQuery {
 }
 
 impl SpaceTree {
+    /// A depth-limited scan cannot authorize deleting any directory subtree.
+    pub fn can_review_node(&self, node: &Node) -> bool {
+        node.can_review() && !(node.is_dir && self.max_depth.is_some())
+    }
+    pub fn can_review(&self, id: NodeId) -> bool {
+        self.try_node(id).is_some_and(|n| self.can_review_node(n))
+    }
+
     pub fn node(&self, id: NodeId) -> &Node {
         &self.nodes[id.0 as usize]
     }
@@ -121,6 +234,16 @@ impl SpaceTree {
     /// Compatibility: returns owned sorted list (already sorted).
     pub fn children_sorted(&self, id: NodeId) -> Vec<NodeId> {
         self.children(id).to_vec()
+    }
+
+    /// A non-overlapping partition of this directory, ranked by the requested
+    /// mode even when the index was written using a different display mode.
+    pub fn top_children(&self, id: NodeId, mode: SizeMode, limit: usize) -> Vec<NodeId> {
+        let mut ids = self.children(id).to_vec();
+        sort_prefix(&mut ids, limit, |&a, &b| {
+            self.compare_nodes(a, b, mode).then_with(|| a.0.cmp(&b.0))
+        });
+        ids
     }
 
     pub fn path_to(&self, id: NodeId) -> Vec<NodeId> {
@@ -159,10 +282,24 @@ impl SpaceTree {
     /// Normalize names to NFC (macOS often stores NFD; UI fonts expect NFC).
     pub fn normalize_unicode_names(&mut self) {
         use unicode_normalization::UnicodeNormalization;
-        self.root_path = self.root_path.nfc().collect();
-        for node in &mut self.nodes {
+        if !self.root_path.is_ascii() {
+            let nfc: String = self.root_path.nfc().collect();
+            if self.raw_root_bytes.is_none() {
+                self.raw_root_bytes = raw_name_if_distinct(OsStr::new(&self.root_path), &nfc);
+            }
+            self.root_path = nfc;
+        }
+        for (index, node) in self.nodes.iter_mut().enumerate() {
+            if node.name.is_ascii() {
+                continue;
+            }
             let nfc: String = node.name.nfc().collect();
             if nfc != node.name {
+                if index != self.root.0 as usize && !node.synthetic {
+                    self.raw_names.entry(index as u32).or_insert_with(|| {
+                        encode_raw_os_str(OsStr::new(&node.name)).into_boxed_slice()
+                    });
+                }
                 node.name = nfc;
             }
         }
@@ -232,22 +369,30 @@ impl SpaceTree {
         for comp in rel.components() {
             let comp_os = comp.as_os_str();
             let comp_raw = encode_raw_os_str(comp_os);
-            let comp_lossy = comp_os.to_string_lossy();
-            let comp_nfc: String = comp_lossy.nfc().collect();
-            id = *self.children(id).iter().find(|&&cid| {
-                let Some(node) = self.try_node(cid) else {
-                    return false;
-                };
-                if node.synthetic {
-                    return false;
-                }
-                if let Some(raw) = self.raw_names.get(&cid.0) {
-                    if raw.as_ref() == comp_raw.as_slice() {
-                        return true;
-                    }
-                }
-                node.name == comp_lossy.as_ref() || node.name == comp_nfc
-            })?;
+            // NFC-equivalent names can coexist on byte-sensitive filesystems.
+            // Prefer a byte match and only use a unique display-name fallback.
+            let children = self.children(id);
+            if let Some(exact) = children.iter().copied().find(|cid| {
+                self.try_node(*cid).is_some_and(|n| {
+                    !n.synthetic
+                        && self.raw_names.get(&cid.0).map_or_else(
+                            || OsStr::new(&n.name) == comp_os,
+                            |raw| raw.as_ref() == comp_raw.as_slice(),
+                        )
+                })
+            }) {
+                id = exact;
+                continue;
+            }
+            let comp_nfc: String = comp_os.to_str()?.nfc().collect();
+            let mut by_display = children.iter().copied().filter(|cid| {
+                self.try_node(*cid)
+                    .is_some_and(|n| !n.synthetic && n.name == comp_nfc)
+            });
+            id = by_display.next()?;
+            if by_display.next().is_some() {
+                return None;
+            }
         }
         Some(id)
     }
@@ -309,22 +454,10 @@ impl SpaceTree {
         limit: usize,
         max_visit: usize,
     ) -> Vec<NodeId> {
-        if limit == 0 || max_visit == 0 {
-            return Vec::new();
-        }
-        let mut files = self.collect_files_bounded(id, max_visit);
-        // Include discovery order so selection preserves the previous stable
-        // ordering of files with identical sizes and names, even at the cutoff.
-        let compare = |&(a, a_order): &(NodeId, usize), &(b, b_order): &(NodeId, usize)| {
-            self.compare_nodes(a, b, mode)
-                .then_with(|| a_order.cmp(&b_order))
-        };
-        if files.len() > limit {
-            files.select_nth_unstable_by(limit, compare);
-        }
-        files.truncate(limit);
-        files.sort_unstable_by(compare);
-        files.into_iter().map(|(id, _)| id).collect()
+        // This query counts its starting node and includes synthetic files.
+        self.ranked_nodes(std::slice::from_ref(&id), mode, limit, max_visit, |node| {
+            !node.is_dir
+        })
     }
 
     /// Largest descendant directories under `id`.
@@ -339,26 +472,9 @@ impl SpaceTree {
         limit: usize,
         max_visit: usize,
     ) -> Vec<NodeId> {
-        if limit == 0 || max_visit == 0 {
-            return Vec::new();
-        }
-        let mut dirs = Vec::new();
-        self.walk_descendants_bounded(id, max_visit, |child, node| {
-            if node.is_dir && !node.synthetic {
-                let order = dirs.len();
-                dirs.push((child, order));
-            }
-        });
-        let compare = |&(a, a_order): &(NodeId, usize), &(b, b_order): &(NodeId, usize)| {
-            self.compare_nodes(a, b, mode)
-                .then_with(|| a_order.cmp(&b_order))
-        };
-        if dirs.len() > limit {
-            dirs.select_nth_unstable_by(limit, compare);
-        }
-        dirs.truncate(limit);
-        dirs.sort_unstable_by(compare);
-        dirs.into_iter().map(|(cid, _)| cid).collect()
+        self.ranked_nodes(self.children(id), mode, limit, max_visit, |node| {
+            node.is_dir && !node.synthetic
+        })
     }
 
     /// Oldest non-synthetic files at or above `min_bytes` (requires known `mtime_unix > 0`).
@@ -385,7 +501,7 @@ impl SpaceTree {
             return Vec::new();
         }
         let mut files = Vec::new();
-        self.walk_descendants_bounded(id, max_visit, |child, node| {
+        self.walk_bounded(self.children(id), max_visit, |child, node| {
             if !node.is_dir
                 && !node.synthetic
                 && node.mtime_unix > 0
@@ -403,11 +519,7 @@ impl SpaceTree {
                 .then_with(|| nb.size(mode).cmp(&na.size(mode)))
                 .then_with(|| na.name.cmp(&nb.name))
         };
-        if files.len() > limit {
-            files.select_nth_unstable_by(limit, compare);
-        }
-        files.truncate(limit);
-        files.sort_unstable_by(compare);
+        sort_prefix(&mut files, limit, compare);
         files
     }
 
@@ -431,39 +543,118 @@ impl SpaceTree {
         limit: usize,
         max_visit: usize,
     ) -> Vec<DuplicateGroup> {
+        self.duplicate_groups(id, mode, min_bytes, limit, max_visit, |node| {
+            (node.name.as_str(), node.size(mode))
+        })
+    }
+
+    /// Same-directory copies normally have different names. Group by exact
+    /// logical length within a single parent, then allow a content check.
+    pub fn duplicate_siblings(
+        &self,
+        id: NodeId,
+        mode: SizeMode,
+        min_bytes: u64,
+        limit: usize,
+    ) -> Vec<DuplicateGroup> {
+        self.duplicate_groups(id, mode, min_bytes, limit, 100_000, |node| {
+            (node.parent, node.apparent_size)
+        })
+    }
+
+    fn duplicate_groups<'a, K: std::hash::Hash + Eq>(
+        &'a self,
+        id: NodeId,
+        mode: SizeMode,
+        min_bytes: u64,
+        limit: usize,
+        max_visit: usize,
+        key: impl Fn(&'a Node) -> (K, u64),
+    ) -> Vec<DuplicateGroup> {
         if limit == 0 {
             return Vec::new();
         }
-        let mut buckets: HashMap<(String, u64), Vec<NodeId>> = HashMap::new();
-        self.walk_descendants_bounded(id, max_visit, |child, node| {
-            let size = node.size(mode);
-            if !node.is_dir && !node.synthetic && size >= min_bytes && size > 0 {
-                buckets
-                    .entry((node.name.clone(), size))
-                    .or_default()
-                    .push(child);
+        // A unique file needs just a borrowed key and its first ID. Allocate a
+        // result (including its owned name and members) only on the second hit.
+        enum Seen {
+            First(NodeId),
+            Group(usize),
+        }
+        let mut seen = HashMap::new();
+        let mut groups: Vec<DuplicateGroup> = Vec::new();
+        self.walk_bounded(self.children(id), max_visit, |child, node| {
+            if node.is_dir || node.synthetic || node.size(mode) < min_bytes {
+                return;
             }
+            let (key, size) = key(node);
+            if size == 0 {
+                return;
+            }
+            seen.entry((key, size))
+                .and_modify(|entry| match *entry {
+                    Seen::First(first) => {
+                        *entry = Seen::Group(groups.len());
+                        groups.push(DuplicateGroup {
+                            name: node.name.clone(),
+                            size,
+                            nodes: vec![first, child],
+                        });
+                    }
+                    Seen::Group(index) => groups[index].nodes.push(child),
+                })
+                .or_insert(Seen::First(child));
         });
-        let mut groups: Vec<DuplicateGroup> = buckets
-            .into_iter()
-            .filter_map(|((name, size), mut nodes)| {
-                if nodes.len() < 2 {
-                    return None;
-                }
-                nodes.sort_unstable_by_key(|nid| nid.0);
-                Some(DuplicateGroup { name, size, nodes })
-            })
-            .collect();
-        groups.sort_by(|a, b| {
+        let compare = |a: &DuplicateGroup, b: &DuplicateGroup| {
             let a_wasted = (a.nodes.len() as u64 - 1).saturating_mul(a.size);
             let b_wasted = (b.nodes.len() as u64 - 1).saturating_mul(b.size);
             b_wasted
                 .cmp(&a_wasted)
                 .then_with(|| b.size.cmp(&a.size))
                 .then_with(|| a.name.cmp(&b.name))
-        });
-        groups.truncate(limit);
+        };
+        sort_prefix(&mut groups, limit, compare);
+        for group in &mut groups {
+            group.nodes.sort_unstable_by_key(|id| id.0);
+        }
         groups
+    }
+
+    /// Build only for the focused subtree. The extra visit distinguishes a
+    /// complete result at the exact limit from a budget-truncated index.
+    pub fn extension_index(&self, id: NodeId, max_visit: usize) -> ExtensionIndex {
+        self.extension_index_at_least(id, max_visit, SizeMode::Apparent, 0)
+    }
+
+    /// The size gate applies to each file before summing a type or range.
+    pub fn extension_index_at_least(
+        &self,
+        id: NodeId,
+        max_visit: usize,
+        mode: SizeMode,
+        minimum: u64,
+    ) -> ExtensionIndex {
+        let mut index = ExtensionIndex::default();
+        let mut scratch = String::new();
+        let mut visited = 0;
+        self.walk_bounded(self.children(id), max_visit.saturating_add(1), |id, n| {
+            if visited == max_visit {
+                index.truncated = true;
+                return;
+            }
+            visited += 1;
+            if n.is_dir || n.synthetic || n.size(mode) < minimum {
+                return;
+            }
+            let ext = ascii_lowercase(n.extension(), &mut scratch);
+            let b = match index.buckets.get_mut(ext) {
+                Some(b) => b,
+                None => index.buckets.entry(ext.to_owned()).or_default(),
+            };
+            b.ids.push(id);
+            b.on_disk = b.on_disk.saturating_add(n.allocated_size);
+            b.apparent = b.apparent.saturating_add(n.apparent_size);
+        });
+        index
     }
 
     /// Aggregate non-synthetic files under `id` by lowercase extension (`""` for none).
@@ -483,15 +674,19 @@ impl SpaceTree {
             return Vec::new();
         }
         let mut map: HashMap<String, (u64, u64)> = HashMap::new();
-        self.walk_descendants_bounded(id, max_visit, |_child, node| {
+        let mut scratch = String::new();
+        self.walk_bounded(self.children(id), max_visit, |_child, node| {
             if !node.is_dir && !node.synthetic {
-                let ext = file_ext_lower(&node.name);
-                let entry = map.entry(ext).or_insert((0, 0));
+                let ext = ascii_lowercase(node.extension(), &mut scratch);
+                let entry = match map.get_mut(ext) {
+                    Some(entry) => entry,
+                    None => map.entry(ext.to_owned()).or_default(),
+                };
                 entry.0 = entry.0.saturating_add(node.size(mode));
                 entry.1 = entry.1.saturating_add(1);
             }
         });
-        let mut groups: Vec<ExtGroup> = map
+        let groups: Vec<ExtGroup> = map
             .into_iter()
             .map(|(ext, (total_bytes, file_count))| ExtGroup {
                 ext,
@@ -499,14 +694,7 @@ impl SpaceTree {
                 file_count,
             })
             .collect();
-        groups.sort_by(|a, b| {
-            b.total_bytes
-                .cmp(&a.total_bytes)
-                .then_with(|| b.file_count.cmp(&a.file_count))
-                .then_with(|| a.ext.cmp(&b.ext))
-        });
-        groups.truncate(limit);
-        groups
+        rank_extensions(groups, limit)
     }
 
     /// Filter descendants under `id` by name/regex, extension, size range, kind, and age.
@@ -538,10 +726,10 @@ impl SpaceTree {
         } else {
             None
         };
-        let exts: Vec<String> = query
+        let exts: Vec<&str> = query
             .exts
             .iter()
-            .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
+            .map(|e| e.trim().trim_start_matches('.'))
             .filter(|e| !e.is_empty())
             .collect();
         let cutoff_unix = query.min_age_days.map(|days| {
@@ -555,69 +743,107 @@ impl SpaceTree {
         } else {
             query.max_visit
         };
-        let mut hits = Vec::new();
-        self.walk_descendants_bounded(id, max_visit, |child, node| {
-            if node.synthetic {
-                return;
-            }
-            if query.dirs_only && !node.is_dir {
-                return;
-            }
-            if query.files_only && node.is_dir {
-                return;
+        let matches = |node: &Node| {
+            if node.synthetic
+                || (query.dirs_only && !node.is_dir)
+                || (query.files_only && node.is_dir)
+            {
+                return false;
             }
             let size = node.size(mode);
-            if let Some(min) = query.min_bytes {
-                if size < min {
-                    return;
-                }
-            }
-            if let Some(max) = query.max_bytes {
-                if size > max {
-                    return;
-                }
-            }
-            if let Some(cutoff) = cutoff_unix {
-                if node.mtime_unix == 0 || node.mtime_unix > cutoff {
-                    return;
-                }
+            if query.min_bytes.is_some_and(|min| size < min)
+                || query.max_bytes.is_some_and(|max| size > max)
+                || cutoff_unix
+                    .is_some_and(|cutoff| node.mtime_unix == 0 || node.mtime_unix > cutoff)
+            {
+                return false;
             }
             if !exts.is_empty() {
                 if node.is_dir {
-                    return;
+                    return false;
                 }
-                let ext = file_ext_lower(&node.name);
-                if !exts.contains(&ext) {
-                    return;
+                let ext = node.extension();
+                if !exts.iter().any(|wanted| ext.eq_ignore_ascii_case(wanted)) {
+                    return false;
                 }
             }
             if let Some(re) = &regex {
-                if !re.is_match(node.name.as_bytes()) {
-                    return;
-                }
-            } else if let Some(sub) = &pat_lower {
-                if !node.name.to_lowercase().contains(sub) {
-                    return;
-                }
+                return re.is_match(node.name.as_bytes());
             }
-            hits.push(child);
-        });
-        hits.sort_by(|&a, &b| self.compare_nodes(a, b, mode));
-        hits.truncate(limit);
-        Ok(hits)
+            pat_lower
+                .as_ref()
+                .is_none_or(|sub| node.name.to_lowercase().contains(sub))
+        };
+        Ok(self.ranked_nodes(self.children(id), mode, limit, max_visit, matches))
     }
 
-    fn walk_descendants_bounded(
+    fn ranked_nodes(
         &self,
-        id: NodeId,
+        roots: &[NodeId],
+        mode: SizeMode,
+        limit: usize,
         max_visit: usize,
-        mut visit: impl FnMut(NodeId, &Node),
-    ) {
-        let Some(root) = self.try_node(id) else {
-            return;
+        matches: impl Fn(&Node) -> bool,
+    ) -> Vec<NodeId> {
+        if limit == 0 || max_visit == 0 {
+            return Vec::new();
+        }
+        // If everything fits, a stable sort of just the IDs needs no ordinals.
+        if limit >= max_visit.min(self.nodes.len()) {
+            let mut all = Vec::new();
+            self.walk_bounded(roots, max_visit, |id, node| {
+                if matches(node) {
+                    all.push(id);
+                }
+            });
+            all.sort_by(|&a, &b| self.compare_nodes(a, b, mode));
+            all.truncate(limit);
+            return all;
+        }
+
+        // A valid tree visits each u32 NodeId at most once, so its discovery
+        // rank also fits in u32. Keep that rank to break ties across batches.
+        let compare = |&(a, a_order): &(NodeId, u32), &(b, b_order): &(NodeId, u32)| {
+            self.compare_nodes(a, b, mode)
+                .then_with(|| a_order.cmp(&b_order))
         };
+        // A normal 8k panel walk fits in one batch. Each intermediate
+        // partition discards at least half of its candidates.
+        let batch = limit.saturating_mul(2).max(8_192);
+        let mut ranked = Vec::new();
+        if max_visit <= batch {
+            self.walk_bounded(roots, max_visit, |id, node| {
+                if matches(node) {
+                    ranked.push((id, ranked.len() as u32));
+                }
+            });
+        } else {
+            let mut order = 0usize;
+            self.walk_bounded(roots, max_visit, |id, node| {
+                if matches(node) {
+                    ranked.push((id, order as u32));
+                    order += 1;
+                    if ranked.len() == batch {
+                        ranked.select_nth_unstable_by(limit, compare);
+                        ranked.truncate(limit);
+                    }
+                }
+            });
+        }
+        sort_prefix(&mut ranked, limit, compare);
+        ranked.into_iter().map(|(id, _)| id).collect()
+    }
+
+    // One child iterator per level keeps deep walks off the call stack
+    // without queuing unvisited siblings of broad directories.
+    fn walk_bounded<'a>(
+        &'a self,
+        roots: &[NodeId],
+        max_visit: usize,
+        mut visit: impl FnMut(NodeId, &'a Node),
+    ) {
         let mut visited = 0usize;
-        let mut stack = vec![root.children.iter()];
+        let mut stack = vec![roots.iter()];
         while visited < max_visit {
             let Some(children) = stack.last_mut() else {
                 break;
@@ -635,33 +861,6 @@ impl SpaceTree {
                 stack.push(node.children.iter());
             }
         }
-    }
-
-    fn collect_files_bounded(&self, id: NodeId, max_visit: usize) -> Vec<(NodeId, usize)> {
-        let mut files = Vec::new();
-        let mut visited = 0;
-        // Retain only one child iterator per level. Deep trees cannot exhaust
-        // the call stack, and wide directories do not enqueue unvisited nodes.
-        let mut stack = vec![std::slice::from_ref(&id).iter()];
-        while visited < max_visit {
-            let Some(children) = stack.last_mut() else {
-                break;
-            };
-            let Some(&child) = children.next() else {
-                stack.pop();
-                continue;
-            };
-            let Some(node) = self.try_node(child) else {
-                continue;
-            };
-            visited += 1;
-            if node.is_dir {
-                stack.push(node.children.iter());
-            } else {
-                files.push((child, files.len()));
-            }
-        }
-        files
     }
 
     fn compare_nodes(&self, a: NodeId, b: NodeId, mode: SizeMode) -> std::cmp::Ordering {
@@ -768,12 +967,42 @@ impl SpaceTree {
     }
 }
 
-fn file_ext_lower(name: &str) -> String {
-    Path::new(name)
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default()
+/// Only the selected prefix needs sorting. Callers supply their tie-breaks.
+fn sort_prefix<T>(
+    values: &mut Vec<T>,
+    limit: usize,
+    compare: impl Fn(&T, &T) -> std::cmp::Ordering,
+) {
+    if values.len() > limit {
+        values.select_nth_unstable_by(limit, &compare);
+        values.truncate(limit);
+    }
+    values.sort_unstable_by(compare);
+}
+
+/// Borrow already folded text, reusing one buffer per query for uppercase input.
+fn ascii_lowercase<'a>(text: &'a str, scratch: &'a mut String) -> &'a str {
+    if !text.bytes().any(|b| b.is_ascii_uppercase()) {
+        return text;
+    }
+    scratch.clear();
+    scratch.push_str(text);
+    scratch.make_ascii_lowercase();
+    scratch
+}
+
+fn file_ext(name: &str) -> &str {
+    // Scanned names are single components. Preserve Path semantics for
+    // imported names with separators or a Windows drive prefix.
+    if name.contains('/') || (cfg!(windows) && name.contains(['\\', ':'])) {
+        return Path::new(name)
+            .extension()
+            .and_then(OsStr::to_str)
+            .unwrap_or_default();
+    }
+    name.rsplit_once('.')
+        .filter(|(stem, _)| !stem.is_empty())
+        .map_or("", |(_, ext)| ext)
 }
 
 pub fn largest_entries(
@@ -914,6 +1143,8 @@ mod tests {
             file_count: u64::from(!is_dir),
             is_dir,
             synthetic: false,
+            permission_denied: false,
+            birthtime_unix: None,
             mtime_unix: 0,
             children: Vec::new(),
             parent,
@@ -931,6 +1162,9 @@ mod tests {
             hardlink_candidates: 0,
             hardlinks_deduped: 0,
             skipped_roots: Vec::new(),
+            volume_key: None,
+            max_depth: None,
+            include_hidden: None,
             raw_root_bytes: None,
             raw_names: HashMap::new(),
         }
@@ -942,6 +1176,27 @@ mod tests {
         tree.node_mut(parent).children.push(id);
         tree.item_count += 1;
         id
+    }
+
+    #[test]
+    fn normalization_preserves_distinct_raw_siblings_and_root() {
+        let mut tree = empty_tree();
+        tree.root_path = std::env::temp_dir().join("a\u{301}").display().to_string();
+        let root = tree.root;
+        let a = add_node(&mut tree, root, node("e\u{301}", Some(root), false));
+        let b = add_node(&mut tree, root, node("é", Some(root), false));
+        let (raw_a, raw_b) = (tree.fs_path(a), tree.fs_path(b));
+        tree.normalize_unicode_names();
+        tree.normalize_unicode_names();
+        assert_eq!(tree.node(a).name, tree.node(b).name);
+        assert_eq!(tree.fs_path(a), raw_a);
+        assert_eq!(tree.fs_path(b), raw_b);
+        assert_eq!(tree.find_path(&raw_b), Some(b));
+        assert_eq!(tree.find_path(&raw_a), Some(a));
+        assert_eq!(
+            tree.find_path(&PathBuf::from(&tree.root_path).join("é")),
+            Some(b)
+        );
     }
 
     fn mixed_tree() -> SpaceTree {
@@ -1147,6 +1402,222 @@ mod tests {
         );
         let exts = tree.group_by_ext_bounded(root, SizeMode::OnDisk, 10, usize::MAX);
         assert!(exts.iter().any(|g| g.ext == "iso"));
+    }
+
+    #[test]
+    fn duplicates_rank_by_saturating_waste_and_sort_members_within_the_visit_budget() {
+        let mut tree = empty_tree();
+        let root = tree.root;
+        let mut file = |name: &str, size, synthetic| {
+            let mut n = node(name, Some(root), false);
+            n.allocated_size = size;
+            n.apparent_size = tree.nodes.len() as u64;
+            n.synthetic = synthetic;
+            add_node(&mut tree, root, n)
+        };
+        let one = file("z", u64::MAX, false);
+        let two = file("z", u64::MAX, false);
+        let three = file("z", u64::MAX, false);
+        let b = [file("b", 7, false), file("b", 7, false)];
+        let a = [file("a", 7, false), file("a", 7, false)];
+        file("a", 6, false);
+        file("a", 7, true);
+        file("zero", 0, false);
+        file("zero", 0, false);
+        tree.node_mut(root).children.reverse();
+
+        let on_disk = |limit, visits| {
+            tree.duplicate_name_size_bounded(root, SizeMode::OnDisk, 0, limit, visits)
+        };
+        let all = on_disk(usize::MAX, usize::MAX);
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].nodes, [one, two, three]);
+        assert_eq!(all[1].nodes, a);
+        assert_eq!(all[2].nodes, b);
+        assert_eq!(on_disk(2, usize::MAX), all[..2]);
+        assert_eq!(on_disk(2, 6), all[1..2]);
+        assert!(on_disk(2, 5).is_empty());
+        assert!(on_disk(1, 0).is_empty());
+        assert!(on_disk(0, usize::MAX).is_empty());
+        assert_eq!(
+            tree.duplicate_name_size(root, SizeMode::OnDisk, 8, 5),
+            all[..1]
+        );
+        assert!(tree
+            .duplicate_name_size(root, SizeMode::Apparent, 0, 5)
+            .is_empty());
+    }
+
+    #[test]
+    fn extensions_match_path_semantics_fold_ascii_only_and_count_empty_suffixes() {
+        for name in [
+            "",
+            ".",
+            "..",
+            ".file",
+            "..file",
+            ".file.TXT",
+            "a..b",
+            "x.t/",
+            "dir.x/file",
+            "dir/.config",
+            "dir/a.zip/.",
+            r"C:.file",
+            r"x.y\a",
+            "archive.Σ",
+            "name.🍏",
+            "a.b\0z",
+        ] {
+            let expected = Path::new(name)
+                .extension()
+                .and_then(OsStr::to_str)
+                .unwrap_or_default();
+            assert_eq!(file_ext(name), expected, "{name:?}");
+        }
+        let mut tree = empty_tree();
+        let root = tree.root;
+        for (name, size) in [
+            ("a.tar.Gz", 7),
+            ("b.gZ", 3),
+            (".bashrc", 4),
+            ("test.", 6),
+            ("data.Ä", 2),
+            ("data.ä", 1),
+            ("x.TXT", u64::MAX),
+            ("other.txt", 1),
+        ] {
+            let mut n = node(name, Some(root), false);
+            n.allocated_size = size;
+            add_node(&mut tree, root, n);
+        }
+        let index = tree.extension_index(root, 8);
+        assert!(!index.truncated);
+        assert_eq!(index.members(".gZ"), [NodeId(1), NodeId(2)]);
+        assert_eq!(index.members(""), [NodeId(3), NodeId(4)]);
+        assert_eq!(index.members("Ä"), [NodeId(5)]);
+        assert_eq!(index.members("ä"), [NodeId(6)]);
+        assert_eq!(index.members("txt"), [NodeId(7), NodeId(8)]);
+        for max in [0, 1, 3, 7, 8, usize::MAX] {
+            let ext = tree.extension_index(root, max);
+            assert_eq!(ext.truncated, max < 8);
+            for mode in [SizeMode::OnDisk, SizeMode::Apparent] {
+                for limit in [0, 1, 3, usize::MAX] {
+                    assert_eq!(
+                        ext.groups(mode, limit),
+                        tree.group_by_ext_bounded(root, mode, limit, max)
+                    );
+                }
+            }
+        }
+        let groups = tree.group_by_ext(root, SizeMode::OnDisk, usize::MAX);
+        assert_eq!(
+            groups
+                .iter()
+                .map(|g| (g.ext.as_str(), g.total_bytes, g.file_count))
+                .collect::<Vec<_>>(),
+            [
+                ("txt", u64::MAX, 2),
+                ("", 10, 2),
+                ("gz", 10, 2),
+                ("Ä", 2, 1),
+                ("ä", 1, 1)
+            ]
+        );
+        assert_eq!(tree.group_by_ext(root, SizeMode::OnDisk, 2), groups[..2]);
+        assert_eq!(
+            tree.group_by_ext_bounded(root, SizeMode::OnDisk, 1, 2),
+            groups[2..3]
+        );
+        let query = FindQuery {
+            exts: vec![" .GZ ".into(), "Ä".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            tree.find_nodes(root, SizeMode::OnDisk, &query, 3).unwrap(),
+            [NodeId(1), NodeId(2), NodeId(5)]
+        );
+    }
+
+    #[test]
+    fn literal_find_keeps_unicode_lowercase_and_regex_validation() {
+        let mut tree = empty_tree();
+        let root = tree.root;
+        for name in ["CACHE", "İstanbul", "ΟΣ", "cache", "Key", "file.bin"] {
+            add_node(&mut tree, root, node(name, Some(root), false));
+        }
+        for (pattern, expected) in [
+            ("caCHE", vec![NodeId(1), NodeId(4)]),
+            ("i\u{307}st", vec![NodeId(2)]),
+            ("ος", vec![NodeId(3)]),
+            ("key", vec![NodeId(5)]),
+            ("bin", vec![NodeId(6)]),
+        ] {
+            let query = FindQuery {
+                name_pattern: Some(pattern.into()),
+                ..Default::default()
+            };
+            assert_eq!(
+                tree.find_nodes(root, SizeMode::OnDisk, &query, 10).unwrap(),
+                expected
+            );
+        }
+        let invalid = FindQuery {
+            name_pattern: Some("[".into()),
+            use_regex: true,
+            ..Default::default()
+        };
+        assert!(tree
+            .find_nodes(root, SizeMode::OnDisk, &invalid, 0)
+            .is_err());
+    }
+
+    #[test]
+    fn late_largest_match_keeps_the_first_ties_in_visit_order() {
+        let mut tree = empty_tree();
+        let root = tree.root;
+        for index in 1..=20_000 {
+            let mut file = node("same", Some(root), false);
+            file.allocated_size = if index == 1 { 9 } else { 7 };
+            add_node(&mut tree, root, file);
+        }
+        tree.node_mut(root).children.reverse();
+        let expected = [NodeId(1), NodeId(20_000), NodeId(19_999)];
+        assert_eq!(
+            tree.find_nodes(root, SizeMode::OnDisk, &FindQuery::default(), 3)
+                .unwrap(),
+            expected
+        );
+        assert_eq!(tree.largest_files(root, SizeMode::OnDisk, 3), expected);
+    }
+
+    #[test]
+    fn limited_find_preserves_stable_ties_and_visit_order_in_both_size_modes() {
+        let tree = mixed_tree();
+        for mode in [SizeMode::Apparent, SizeMode::OnDisk] {
+            for visits in [0, 1, 19, 37, 110, usize::MAX] {
+                let mut expected = Vec::new();
+                for &dir in tree.children(tree.root) {
+                    expected.push(dir);
+                    expected.extend_from_slice(tree.children(dir));
+                }
+                if visits > 0 {
+                    expected.truncate(visits);
+                }
+                expected.retain(|&id| !tree.node(id).is_dir && !tree.node(id).synthetic);
+                expected.sort_by(|&a, &b| tree.compare_nodes(a, b, mode));
+                let query = FindQuery {
+                    name_pattern: Some("FiLe-".into()),
+                    max_visit: visits,
+                    ..Default::default()
+                };
+                for k in [0, 1, 3, 9, 64, 256, usize::MAX] {
+                    assert_eq!(
+                        tree.find_nodes(tree.root, mode, &query, k).unwrap(),
+                        expected[..k.min(expected.len())]
+                    );
+                }
+            }
+        }
     }
 
     #[test]

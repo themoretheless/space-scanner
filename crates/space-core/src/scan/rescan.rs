@@ -21,7 +21,7 @@ where
         return Err("rescan node is not a directory".into());
     }
     let root = tree.root_fs_path();
-    if dir_id == tree.root || tree.hardlink_candidates > 0 {
+    if dir_id == tree.root || tree.hardlink_candidates > 0 || tree.skipped_errors > 0 {
         return run_scan(&root);
     }
 
@@ -51,6 +51,9 @@ pub(crate) fn splice_subtree(
     let original_raw_name = tree.raw_names.get(&dir_id.0).cloned();
 
     let mut merged = tree.clone();
+    if tree.include_hidden != scanned.include_hidden {
+        merged.include_hidden = None;
+    }
     let append_base = merged.nodes.len();
     let mut mapping = Vec::with_capacity(scanned.nodes.len());
     mapping.push(dir_id);
@@ -90,6 +93,7 @@ pub(crate) fn splice_subtree(
     }
 
     let replacement = merged.node(dir_id);
+    let denied = replacement.permission_denied;
     let new_apparent = replacement.apparent_size;
     let new_allocated = replacement.allocated_size;
     let new_files = replacement.file_count;
@@ -97,6 +101,7 @@ pub(crate) fn splice_subtree(
     let mut current = Some(old_parent);
     while let Some(id) = current {
         let node = merged.node_mut(id);
+        node.permission_denied |= denied;
         node.apparent_size = node
             .apparent_size
             .saturating_sub(old_apparent)
@@ -155,6 +160,9 @@ fn compact_tree(tree: SpaceTree) -> SpaceTree {
         hardlink_candidates,
         hardlinks_deduped,
         skipped_roots,
+        volume_key,
+        max_depth,
+        include_hidden,
         raw_root_bytes,
         raw_names: mut old_raw_names,
         ..
@@ -185,6 +193,9 @@ fn compact_tree(tree: SpaceTree) -> SpaceTree {
         hardlink_candidates,
         hardlinks_deduped,
         skipped_roots,
+        volume_key,
+        max_depth,
+        include_hidden,
         raw_root_bytes,
         raw_names,
     }

@@ -33,10 +33,45 @@ impl SpaceApp {
         self.shortcuts_dialog(ctx);
         self.goto_dialog(ctx);
         self.trash_dialog(ctx);
+        self.delete_report_dialog(ctx);
         self.snapshots_dialog(ctx);
         self.rules_dialog(ctx);
         self.settings_dialog(ctx);
         self.about_dialog(ctx);
+    }
+
+    fn delete_report_dialog(&mut self, ctx: &egui::Context) {
+        let report = &mut self.delete_report;
+        if !report.open {
+            return;
+        }
+        let shown = egui::Modal::new("delete_report".into()).show(ctx, |ui| {
+            ui.set_width((ctx.screen_rect().width() - 72.0).clamp(160., 600.));
+            ui.heading(t("Deletion report"));
+            ui.label(&report.summary);
+            egui::ScrollArea::vertical()
+                .max_height((ctx.screen_rect().height() - 210.).clamp(56., 420.))
+                .show_rows(ui, 26., report.errors.len(), |ui, range| {
+                    for error in &report.errors[range] {
+                        ui.add_sized(
+                            [ui.available_width(), 26.],
+                            egui::Label::new(error).truncate(),
+                        )
+                        .on_hover_text(error);
+                    }
+                });
+            ui.horizontal_wrapped(|ui| {
+                if ui.add(secondary("Copy full report")).clicked() {
+                    ctx.copy_text(report.text());
+                }
+                if ui.add(primary("Close")).clicked() {
+                    report.open = false;
+                }
+            });
+        });
+        if shown.should_close() {
+            report.open = false;
+        }
     }
 
     fn goto_dialog(&mut self, ctx: &egui::Context) {
@@ -49,7 +84,7 @@ impl SpaceApp {
             ui.set_width((ctx.screen_rect().width() - 80.0).min(480.0));
             ui.label(
                 RichText::new(t("Go to folder"))
-                    .size(type_scale::TITLE)
+                    .size(type_scale::title())
                     .strong(),
             );
             ui.add_space(S2);
@@ -82,11 +117,10 @@ impl SpaceApp {
             });
         });
         if go {
-            let mut raw = self.goto_draft.trim().to_string();
-            if let (Some(rest), Some(home)) = (raw.strip_prefix('~'), std::env::var_os("HOME")) {
-                raw = format!("{}{rest}", home.to_string_lossy());
-            }
-            let path = PathBuf::from(&raw);
+            let Some(path) = crate::links::parse_input(self.goto_draft.trim()) else {
+                self.show_error(t("Invalid folder link").into());
+                return;
+            };
             if let Some(id) = self
                 .tree
                 .as_ref()
@@ -118,7 +152,7 @@ impl SpaceApp {
                 self.start_scan(path, false);
                 close = true;
             } else {
-                self.status = crate::tr!("Folder not found: {}", path.display());
+                self.show_error(crate::tr!("Folder not found: {}", path.display()));
             }
         }
         if close {
@@ -134,7 +168,7 @@ impl SpaceApp {
         window("Keyboard shortcuts", ctx).show(ctx, |ui| {
             ui.label(
                 RichText::new(t("Keyboard shortcuts"))
-                    .size(type_scale::TITLE)
+                    .size(type_scale::title())
                     .strong(),
             );
             ui.set_width((ctx.screen_rect().width() - 80.0).min(620.0));
@@ -146,22 +180,38 @@ impl SpaceApp {
                 .num_columns(2)
                 .spacing([S6, S2])
                 .show(ui, |ui| {
+                    for action in crate::app::Shortcut::ALL {
+                        ui.label(RichText::new(self.settings.bindings.label(action)).monospace().color(ACCENT()));
+                        ui.label(t(action.label()));
+                        ui.end_row();
+                    }
                     for (keys, action) in [
                         ("⌘O", "Choose a folder to scan"),
+                        ("F11   ⌃⌘F", "Toggle full screen"),
                         ("⌘L", "Go to folder"),
-                        ("⌘R", "Rescan everything"),
-                        ("⌘⇧R", "Rescan this folder"),
                         ("⌘F  or  /", "Search this scan"),
+                        ("⌘A", "Select all listed items"),
+                        ("⌘G", "Next match"),
+                        ("⌘⇧G", "Previous match"),
+                        ("⌥ ← → ↑ ↓", "Rings · around, inward or outward"),
+                        ("Tab", "Focus the next panel"),
+                        ("⇧Tab", "Focus the previous panel"),
                         ("↑ ↓", "Move through the tree"),
                         ("⇧↑↓  or  ⇧-click", "Select a range of items"),
                         ("→ ←", "Expand or collapse a folder; ← on a closed one goes to its parent"),
                         ("Space  or  ⌘Y", "Quick Look preview"),
                         ("Delete / ⌫", "Add or remove from Trash basket"),
                         ("⌘⌫", "Move basket to Trash"),
+                        // Ctrl+Alt+Backspace and Ctrl+Alt+Delete can be system actions.
+                        #[cfg(target_os = "macos")]
                         ("⌥⌘⌫", "Delete permanently (bypass Trash)"),
                         ("Enter", "Open a folder, show a file in Finder, or confirm"),
                         ("Esc", "Go to the parent folder"),
+                        ("⌘↑","Select parent"),
+                        ("⌘[", "Back"),
+                        ("⌘]", "Forward"),
                         ("⌘← ⌘→", "Back / forward"),
+                        ("⌘Z","Undo folder navigation"),
                         ("Home", "Jump to the scan root"),
                         ("⌥-click ▸", "Expand a whole branch"),
                         ("Double-click", "Open a folder"),
@@ -198,7 +248,10 @@ impl SpaceApp {
             return;
         }
         let permanent = self.delete_method == space_clean::DeleteMethod::Permanent;
-        let title = if permanent {
+        let only = self.delete_source.review_only;
+        let title = if only {
+            "Review basket"
+        } else if permanent {
             "Delete permanently"
         } else {
             "Move to Trash"
@@ -225,7 +278,7 @@ impl SpaceApp {
                         progress.items_total
                     )
                 };
-                ui.label(RichText::new(headline).size(type_scale::LEAD).strong());
+                ui.label(RichText::new(headline).size(type_scale::lead()).strong());
                 ui.label(caption(crate::tr!(
                     "{} files · {} folders · {} · {} errors · {}s",
                     progress.files_done,
@@ -241,7 +294,7 @@ impl SpaceApp {
                     ui.add(
                         egui::Label::new(
                             RichText::new(&current)
-                                .size(type_scale::CAPTION)
+                                .size(type_scale::caption())
                                 .monospace()
                                 .color(MUTED()),
                         )
@@ -249,12 +302,19 @@ impl SpaceApp {
                     )
                     .on_hover_text(current);
                 }
+                if let Some(token)=&self.jobs.delete{crate::app::jobs::stop_button(ui,token);}
                 return;
             }
 
             let items = self.active_delete_items();
-            let total_bytes = crate::app::basket_total_bytes(&items);
-            let prompt = if permanent {
+            let summary = crate::app::QueueSummary::of(items);
+            let total_bytes = summary.bytes;
+            let count = items.len();
+            let directories = summary.directories;
+            let guarded = summary.quick.count;
+            let prompt = if only {
+                crate::tr!("Review basket · {} · {}", count_noun(count, "item"), crate::i18n::bytes(total_bytes))
+            } else if permanent {
                 crate::tr!(
                     "Permanently delete {} ({})?",
                     count_noun(items.len(), "item"),
@@ -267,13 +327,15 @@ impl SpaceApp {
                     crate::i18n::bytes(total_bytes)
                 )
             };
-            ui.label(RichText::new(prompt).size(type_scale::LEAD).strong());
-            if permanent {
+            ui.label(RichText::new(prompt).size(type_scale::lead()).strong());
+            if only {
+                ui.label(caption(t("Reviewing this list never starts a removal.")));
+            } else if permanent {
                 ui.label(
                     RichText::new(t(
                         "Items bypass Trash and are removed from disk immediately. This cannot be undone.",
                     ))
-                    .size(type_scale::CAPTION)
+                    .size(type_scale::caption())
                     .color(crate::theme::DANGER()),
                 );
             } else {
@@ -281,36 +343,31 @@ impl SpaceApp {
                     "Items go to the macOS Trash and can be restored from there. Disk space is only released after you empty Trash in Finder.",
                 ));
             }
+            #[cfg(target_os="macos")]
+            ui.label(caption(t("APFS clones can share blocks. Deleting a copy may free less than shown.")));
             ui.add_space(S2);
+            ui.label(caption(crate::tr!(
+                "Files: {} · Folders with all contents: {} · Rule checks: {}",
+                count - directories, directories, guarded
+            )));
+            ui.label(caption("We skip locked items, protected paths, links and changed types. Quick clean rechecks rule roots and age limits."));
             if !self.is_direct_delete() {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(S3, 4.0);
-                    for (label, n, bytes) in [
-                        (
-                            "From Quick clean",
-                            self.junk.selected_count(),
-                            self.junk.selected_bytes(),
-                        ),
-                        (
-                            "From Downloads",
-                            self.downloads.selected_count(),
-                            self.downloads.selected_bytes(),
-                        ),
-                        ("From Folders", self.review.len(), self.review_bytes()),
-                    ] {
-                        if n > 0 {
-                            ui.label(caption(crate::tr!(
-                                "{}: {} · {}",
-                                t(label),
-                                n,
-                                crate::i18n::bytes(bytes)
-                            )));
-                        }
-                    }
+                    super::source_breakdown(ui,
+                        (summary.quick.count,summary.quick.bytes),
+                        (summary.downloads.count,summary.downloads.bytes),
+                        (summary.folders.count,summary.folders.bytes));
                 });
                 ui.add_space(S2);
             }
+            let mut by_path = self.delete_source.by_path;
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut by_path, false, t("By size"));
+                ui.selectable_value(&mut by_path, true, t("By path"));
+            });
             const ROW_H: f32 = 34.0;
+            let mut inspect = None;
             let mut remove_path: Option<PathBuf> = None;
             egui::Frame::new()
                 .fill(PANEL_2())
@@ -319,7 +376,7 @@ impl SpaceApp {
                 .show(ui, |ui| {
                     egui::ScrollArea::vertical()
                         .id_salt("trash_confirm_list")
-                        .max_height((ctx.screen_rect().height() - 280.0).clamp(120.0, 280.0))
+                        .max_height((ctx.screen_rect().height() - 400.0).clamp(40.0, 260.0))
                         .show_rows(ui, ROW_H, items.len(), |ui, range| {
                             ui.set_width(ui.available_width());
                             ui.spacing_mut().item_spacing.y = 0.0;
@@ -343,6 +400,9 @@ impl SpaceApp {
                                         {
                                             remove_path = Some(item.path.clone());
                                         }
+                                        if ui.small_button(t("Show in list")).on_hover_text(item.path.display().to_string()).clicked() {
+                                            inspect = Some(item.path.clone());
+                                        }
                                         ui.with_layout(
                                             Layout::left_to_right(Align::Center),
                                             |ui| {
@@ -360,34 +420,47 @@ impl SpaceApp {
                             }
                         });
                 });
+            if let Some(path) = inspect {
+                self.show_queued_item(&path);
+                ctx.request_repaint();
+                return;
+            }
+            self.set_review_order(by_path);
             if let Some(path) = remove_path {
                 self.remove_from_active_delete(&path);
                 if self.active_delete_items().is_empty() {
                     self.confirm_delete = false;
-                    self.delete_source = crate::app::DeleteSource::Basket;
+                    self.delete_source = crate::app::DeleteSource::default();
                 }
+            }
+            if only {
+                if ui.add(secondary("Close")).clicked(){
+                    self.confirm_delete=false;
+                    self.delete_source=Default::default();
+                }
+                return;
             }
             ui.add_space(S4);
             ui.horizontal(|ui| {
                 if ui.add(secondary("Cancel")).clicked() {
                     self.confirm_delete = false;
-                    self.delete_source = crate::app::DeleteSource::Basket;
+                    self.delete_source = crate::app::DeleteSource::default();
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if permanent {
                         let label = crate::tr!(
                             "Delete {} permanently",
-                            count_noun(items.len(), "item")
+                            count_noun(count, "item")
                         );
-                        if ui.add_enabled(!items.is_empty(), danger(&label)).clicked() {
+                        if ui.add_enabled(count > 0, danger(&label)).clicked() {
                             self.apply_basket();
                         }
                     } else if ui
                         .add_enabled(
-                            !items.is_empty(),
+                            count > 0,
                             primary(&crate::tr!(
                                 "Move {} to Trash",
-                                count_noun(items.len(), "item")
+                                count_noun(count, "item")
                             )),
                         )
                         .clicked()
@@ -410,7 +483,7 @@ impl SpaceApp {
                 ui.set_width((ctx.screen_rect().width() - 80.0).min(460.0));
                 ui.label(
                     RichText::new(t("Local snapshots"))
-                        .size(type_scale::TITLE)
+                        .size(type_scale::title())
                         .strong(),
                 );
                 ui.add_space(S2);
@@ -423,7 +496,7 @@ impl SpaceApp {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(tm_n.to_string())
-                            .size(type_scale::TITLE)
+                            .size(type_scale::title())
                             .strong()
                             .color(ACCENT()),
                     );
@@ -434,7 +507,7 @@ impl SpaceApp {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add_enabled(
-                                !self.tm_loading && !self.tm_cleaning,
+                                !self.tm_loading && !self.tm_cleaning && !self.confirm_tm_clean,
                                 ghost("Refresh"),
                             )
                             .clicked()
@@ -453,7 +526,7 @@ impl SpaceApp {
                     ui.label(caption("No local snapshots."));
                 } else {
                     egui::ScrollArea::vertical()
-                        .max_height(240.0)
+                        .max_height((ctx.screen_rect().height()-if self.confirm_tm_clean{434.}else{298.}).clamp(40.,240.))
                         .show(ui, |ui| {
                             for snap in &self.tm_snapshots {
                                 egui::Frame::new()
@@ -508,7 +581,7 @@ impl SpaceApp {
                         }
                     });
                 });
-                if self.confirm_tm_clean {
+                if let Some(token)=&self.jobs.snapshots{crate::app::jobs::stop_button(ui,token);}else if self.confirm_tm_clean {
                     ui.add_space(S3);
                     egui::Frame::new()
                         .fill(PANEL_2())
@@ -557,6 +630,7 @@ impl SpaceApp {
                 }
             });
         if !open {
+            self.confirm_tm_clean = false;
             self.show_tm_panel = false;
         }
     }
@@ -575,7 +649,8 @@ impl SpaceApp {
                 (ctx.screen_rect().width() - 48.0).min(1040.0),
                 (ctx.screen_rect().height() - 80.0).min(640.0),
             ])
-            .min_width(640.0)
+            .min_width((ctx.screen_rect().width() - 48.).clamp(240., 640.))
+            .max_size((ctx.screen_rect().size() - egui::vec2(40., 72.)).max(egui::vec2(240., 160.)))
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 12.0])
             .show(ctx, |ui| {
                 if self.rule_mgr.is_none() && self.rules.error.is_none() {
@@ -629,14 +704,27 @@ impl SpaceApp {
         let mut close = false;
         let mut clear_cache = false;
         let mut apply_excludes = false;
+        let old_density = self.settings.density;
+        let old_size = self.settings.font_size;
         let mut changed = false;
 
         window("Settings", ctx).show(ctx, |ui| {
             ui.set_width((ctx.screen_rect().width() - 80.0).min(580.0));
+            if self.shortcut_editor.is_some() {
+                egui::ScrollArea::vertical()
+                    .id_salt("shortcut_editor")
+                    .max_height((ctx.screen_rect().height()-100.).max(160.))
+                    .show(ui, |ui| self.shortcut_controls(ui));
+                return;
+            }
+            if self.pending_preferences.is_some(){
+                self.preference_confirmation(ui);
+                return;
+            }
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(t("Settings"))
-                        .size(type_scale::TITLE)
+                        .size(type_scale::title())
                         .strong(),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -651,10 +739,30 @@ impl SpaceApp {
                 .id_salt("settings_scroll")
                 .max_height((ctx.screen_rect().height() - 200.0).max(160.0))
                 .show(ui, |ui| {
+                    self.preference_controls(ui);
+                    ui.add_space(S3);
+                    ui.label(RichText::new(t("Privacy")).strong());
+                    ui.label(caption(Self::ACCESS_TIP));
+                    ui.label(caption("Telemetry is off. Space Scanner does not send usage statistics or scan reports automatically."));
+                    ui.add_space(S3);
+                    #[cfg(target_os = "macos")]
+                    {
+                        self.access_controls(ui);
+                        changed |= ui.checkbox(&mut self.settings.menu_extra,t("Show Space Scanner in the menu bar")).changed();
+                        changed |= ui.checkbox(&mut self.settings.touch_bar,t("Show folder and disk shortcuts on Touch Bar")).changed();
+                        ui.add_space(S3);
+                        if let Err(err)=crate::app::login::settings(ui) {
+                            self.show_error(crate::tr!("Could not change login item · {}",err));
+                        }
+                        ui.add_space(S3);
+                    }
+                    self.update_controls(ui);
+                    ui.add_space(S3);
                     ui.label(RichText::new(t("Appearance & Accessibility")).strong());
                     ui.add_space(4.0);
                     egui::Grid::new("settings_a11y_grid")
                         .num_columns(2)
+                        .max_col_width((ui.available_width()-S4-2.)/2.)
                         .spacing([S4, S2])
                         .show(ui, |ui| {
                             ui.label(t("Default map view"));
@@ -677,7 +785,7 @@ impl SpaceApp {
                             ui.end_row();
 
                             ui.label(t("Default size accounting"));
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 for (mode, label) in [
                                     (space_core::SizeMode::OnDisk, "On disk"),
                                     (space_core::SizeMode::Apparent, "File size"),
@@ -697,7 +805,7 @@ impl SpaceApp {
                             ui.end_row();
 
                             ui.label(t("Byte units"));
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 for (unit, label) in [
                                     (crate::settings::ByteUnit::Binary, "IEC (KiB, MiB, GiB)"),
                                     (crate::settings::ByteUnit::Si, "Decimal (KB, MB, GB)"),
@@ -716,7 +824,7 @@ impl SpaceApp {
                             ui.end_row();
 
                             ui.label(t("Language"));
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 for (choice, label) in [
                                     (None, t("Automatic")),
                                     (
@@ -742,6 +850,30 @@ impl SpaceApp {
                             });
                             ui.end_row();
 
+                            ui.label(t("Chart palette"));
+                            ui.vertical(|ui|{
+                                use theme::ChartPalette;
+                                ui.horizontal_wrapped(|ui|{
+                                    for (value,label) in [(ChartPalette::Default,"Default"),(ChartPalette::Bright,"Tol Bright"),(ChartPalette::MediumContrast,"Tol Medium") ] {
+                                        if ui.selectable_value(&mut self.settings.chart_palette,value,t(label)).changed(){
+                                            self.settings.chart_palette.apply();
+                                            self.geom=None;
+                                            changed=true;
+                                        }
+                                    }
+                                });
+                                if let Some(colors)=self.settings.chart_palette.colors(){
+                                    ui.horizontal_wrapped(|ui|{
+                                        for &color in colors{
+                                            let (rect,_)=ui.allocate_exact_size(egui::vec2(16.,12.),egui::Sense::hover());
+                                            ui.painter().rect_filled(rect,2.,color);
+                                        }
+                                    });
+                                }
+                                ui.label(caption("Tol palettes support color vision differences."));
+                            });
+                            ui.end_row();
+
                             ui.label(t("High contrast"));
                             if ui
                                 .checkbox(
@@ -757,6 +889,59 @@ impl SpaceApp {
                             }
                             ui.end_row();
 
+                            ui.label(t("Rings"));
+                            changed |= ui
+                                .checkbox(
+                                    &mut self.settings.ring_click_zoom,
+                                    t("Open folders with one click"),
+                                )
+                                .changed();
+                            ui.end_row();
+
+                            use crate::settings::ContentDensity;
+                            ui.label(t("Navigation"));
+                            if ui.checkbox(&mut self.settings.remember_folder,t("Remember the open folder on each volume")).changed(){
+                                crate::locations::sanitize(&mut self.settings);
+                                changed=true;
+                            }
+                            ui.end_row();
+                            ui.label(t("List columns"));
+                            ui.horizontal_wrapped(|ui|{
+                                changed|=ui.checkbox(&mut self.settings.modified_column,t("Modified")).changed();
+                                changed|=ui.checkbox(&mut self.settings.extension_column,t("File extension")).changed();
+                            });
+                            ui.end_row();
+                            ui.label(t("Density"));
+                            ui.horizontal_wrapped(|ui| {
+                                for (value, label) in [
+                                    (ContentDensity::Compact, "Compact"),
+                                    (ContentDensity::Standard, "Standard"),
+                                    (ContentDensity::Spacious, "Spacious"),
+                                    (ContentDensity::LargeText,"Large text"),
+                                ] {
+                                    changed |= ui
+                                        .selectable_value(
+                                            &mut self.settings.density,
+                                            value,
+                                            t(label),
+                                        )
+                                        .changed();
+                                }
+                            });
+                            ui.end_row();
+                            ui.label(t("Font size"));
+                            ui.horizontal_wrapped(|ui|{
+                                let mut size=self.settings.text_size();
+                                if ui.add(egui::Slider::new(&mut size, crate::settings::AppSettings::FONT_SIZES).suffix(" pt")).changed(){
+                                    self.settings.font_size=Some(size);
+                                    changed=true;
+                                }
+                                if ui.selectable_label(self.settings.font_size.is_none(),t("Use density preset")).clicked(){
+                                    self.settings.font_size=None;
+                                    changed=true;
+                                }
+                            });
+                            ui.end_row();
                             ui.label(t("Reduce motion"));
                             if ui
                                 .checkbox(
@@ -782,8 +967,48 @@ impl SpaceApp {
                     ui.add_space(4.0);
                     egui::Grid::new("settings_scan_grid")
                         .num_columns(2)
+                        .max_col_width((ui.available_width()-S4-2.)/2.)
                         .spacing([S4, S2])
                         .show(ui, |ui| {
+                            #[cfg(target_os="macos")]
+                            {
+                                ui.label(t("Live updates"));
+                                changed|=ui.checkbox(&mut self.settings.watch_folder,t("Rescan the open folder after changes")).changed();
+                                ui.end_row();
+                            }
+                            ui.label(t("Resume"));
+                            changed |=ui.add_enabled(self.cache.is_some(),egui::Checkbox::new(&mut self.settings.checkpoint,t("Save folder listings during scans")))
+                                .on_hover_text(t("Reuse interrupted listings on the next scan. File details are checked again.")).changed();
+                            ui.end_row();
+                            ui.label(t("Scan depth"));
+                            ui.horizontal_wrapped(|ui|{
+                                let mut limited=self.settings.scan_depth.is_some();
+                                if ui.checkbox(&mut limited,t("Limit scan depth")).changed(){
+                                    self.settings.scan_depth=limited.then_some(2);
+                                    changed=true;
+                                }
+                                if let Some(depth)=&mut self.settings.scan_depth{
+                                    changed|=ui.add(egui::DragValue::new(depth).range(0..=u16::MAX)).changed();
+                                    ui.label(caption(t("Root = 0")));
+                                }
+                            });
+                            ui.end_row();
+                            ui.label(t("Scan profile"));
+                            ui.horizontal_wrapped(|ui|{
+                                use space_core::ScanProfile::*;
+                                for (profile,label,hint) in [
+                                    (Quick,"Quick","Skip hidden entries and group files below 4 MiB."),
+                                    (Full,"Full","Include hidden entries and group files below 512 KiB."),
+                                    (Deep,"Deep","Include hidden entries and list every file individually."),
+                                ]{
+                                    if ui.selectable_label(self.settings.profile()==Some(profile),t(label)).on_hover_text(t(hint)).clicked(){
+                                        self.settings.select_profile(profile);
+                                        changed=true;
+                                    }
+                                }
+                                if self.settings.profile().is_none(){ui.label(caption("Custom"));}
+                            });
+                            ui.end_row();
                             ui.label(t("Small-file rollup threshold (KB)"));
                             let mut kb = self.settings.small_file_threshold_kb as i32;
                             let drag_resp =
@@ -797,7 +1022,7 @@ impl SpaceApp {
                             ui.end_row();
 
                             ui.label(t("Scan threads"));
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 let auto = self.settings.scan_threads == 0;
                                 if ui.selectable_label(auto, t("Automatic")).clicked() {
                                     self.settings.scan_threads = 0;
@@ -842,10 +1067,10 @@ impl SpaceApp {
                             }
                             ui.end_row();
 
-                            ui.label(t("Excluded folder names"));
-                            ui.horizontal(|ui| {
+                            ui.label(t("Excluded names and paths"));
+                            ui.horizontal_wrapped(|ui| {
                                 let edit = ui.add(
-                                    egui::TextEdit::singleline(&mut self.exclude_draft)
+                                    egui::TextEdit::singleline(&mut self.exclude_draft).char_limit(16384)
                                         .desired_width(220.0)
                                         .hint_text("node_modules, target"),
                                 );
@@ -853,6 +1078,17 @@ impl SpaceApp {
                                     apply_excludes = true;
                                 }
                             });
+                            ui.end_row();
+
+                            ui.label(t("Exclude globs (one per line)"));
+                            changed |= ui
+                                .add(
+                                    egui::TextEdit::multiline(&mut self.settings.exclude_globs).char_limit(16384)
+                                        .desired_width(220.0)
+                                        .desired_rows(2)
+                                        .hint_text("*.tmp\\nsrc/**/build"),
+                                )
+                                .changed();
                             ui.end_row();
 
                             ui.label(t("Insights row limit"));
@@ -866,8 +1102,15 @@ impl SpaceApp {
                             }
                             ui.end_row();
 
+                            ui.label(t("Index compression"));
+                            changed |= ui
+                                .add(egui::Slider::new(&mut self.settings.cache_level, 1..=9))
+                                .on_hover_text(t("1 is fastest. 9 favors smaller indexes."))
+                                .changed();
+                            ui.end_row();
+
                             ui.label(t("Cache lifetime (days)"));
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 let mut ttl = self.settings.cache_ttl_days as i32;
                                 let ttl_resp = ui.add(egui::Slider::new(&mut ttl, 1..=365));
                                 if ttl_resp.changed() {
@@ -881,6 +1124,19 @@ impl SpaceApp {
                                 }
                             });
                             ui.end_row();
+
+                            if let Some(cache) = &self.cache {
+                                ui.label(t("Saved scans"));
+                                let dir = cache.dir().to_path_buf();
+                                if ui
+                                    .add(secondary("Open index folder"))
+                                    .on_hover_text(dir.display().to_string())
+                                    .clicked()
+                                {
+                                    self.open_path(ctx, dir, true);
+                                }
+                                ui.end_row();
+                            }
 
                             ui.label(t("Trash confirmation"));
                             if ui
@@ -911,6 +1167,10 @@ impl SpaceApp {
             ui.label(caption("Scan options apply on your next scan or rescan."));
         });
 
+        if old_density != self.settings.density || old_size != self.settings.font_size {
+            self.settings.apply_text(ctx);
+            self.geom = None;
+        }
         if apply_excludes {
             self.settings.exclude_names = self
                 .exclude_draft
@@ -928,7 +1188,7 @@ impl SpaceApp {
             self.settings.save();
         }
         if close {
-            self.show_settings = false;
+            self.close_settings();
         }
     }
 
@@ -941,7 +1201,7 @@ impl SpaceApp {
             ui.set_width((ctx.screen_rect().width() - 80.0).min(420.0));
             ui.label(
                 RichText::new("Space Scanner")
-                    .size(type_scale::DISPLAY)
+                    .size(type_scale::display())
                     .strong(),
             );
             ui.label(caption(crate::tr!("Version {}", env!("CARGO_PKG_VERSION"))));
@@ -951,6 +1211,7 @@ impl SpaceApp {
             ));
             ui.add_space(S2);
             ui.label(caption(t("License: MIT")));
+            self.update_controls(ui);
             ui.label(caption(t(
                 "Moves items to Trash by default, with optional fast permanent deletion.",
             )));

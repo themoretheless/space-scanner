@@ -17,16 +17,21 @@ use super::dag::{
 use crate::tree::raw_name_if_distinct;
 
 pub(crate) struct DirTask {
+    pub depth: u16,
     pub path: PathBuf,
     pub id: usize,
 }
 
 pub(crate) struct ReaderConfig {
+    pub max_depth: Option<u16>,
+    pub journal: Option<std::sync::Arc<super::checkpoint::Journal>>,
     pub root: PathBuf,
     pub small_file_threshold: u64,
     pub skip_hidden: bool,
     pub cross_mount: bool,
     pub exclude_set: HashSet<String>,
+    pub excluded_paths: HashSet<PathBuf>,
+    pub globs: Option<globset::GlobSet>,
     pub allowed_devs: HashSet<u64>,
     pub skip_volumes_prefix: bool,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -36,6 +41,7 @@ pub(crate) struct ReaderConfig {
 pub(crate) type ProgressCallback = Box<dyn Fn(u64, u64, &Path, u64) + Send + Sync>;
 
 pub(crate) struct SharedScanEnv {
+    pub(super) pause: std::sync::Arc<super::pause::Pause>,
     pub cancel: std::sync::Arc<AtomicBool>,
     pub aborted: AtomicBool,
     pub fatal_error: Mutex<Option<String>>,
@@ -45,8 +51,10 @@ pub(crate) struct SharedScanEnv {
     pub files_seen: AtomicU64,
     pub bytes_seen: AtomicU64,
     pub skipped_errors: AtomicU64,
+    pub denied_dirs: Mutex<HashSet<usize>>,
     pub skipped_roots: Mutex<Vec<String>>,
-    pub last_emit: AtomicU64,
+    pub started: std::time::Instant,
+    pub last_emit_ms: AtomicU64,
     pub sleeping: AtomicUsize,
     pub pending: AtomicUsize,
     pub workers: Mutex<Vec<Thread>>,
@@ -55,6 +63,9 @@ pub(crate) struct SharedScanEnv {
 
 impl SharedScanEnv {
     pub(crate) fn stopped(&self) -> bool {
+        if self.pause.active() {
+            self.pause.wait(&self.cancel, &self.aborted);
+        }
         self.cancel.load(Ordering::Relaxed) || self.aborted.load(Ordering::Acquire)
     }
 
@@ -82,15 +93,24 @@ impl SharedScanEnv {
         }
     }
 
-    fn check_io_error(&self, path: &Path, err: &std::io::Error) {
+    fn skip_placeholder(&self, path: &Path) {
+        self.skipped_errors.fetch_add(1, Ordering::Relaxed);
+        self.record_skipped_root(path);
+    }
+
+    fn check_io_error(&self, dir_id: usize, path: &Path, err: &std::io::Error) {
         if is_fatal_device_error(err) || !self.config.root.exists() {
             let mut guard = self.fatal_error.lock().unwrap();
             if guard.is_none() {
                 *guard = Some(format!("scan interrupted at {}: {err}", path.display()));
             }
             self.aborted.store(true, Ordering::Release);
+            self.pause.set(false);
             self.unpark_all();
             return;
+        }
+        if err.kind() == std::io::ErrorKind::PermissionDenied {
+            self.denied_dirs.lock().unwrap().insert(dir_id);
         }
         self.skipped_errors.fetch_add(1, Ordering::Relaxed);
         self.record_skipped_root(path);
@@ -102,11 +122,13 @@ impl SharedScanEnv {
         }
         self.bytes_seen.fetch_add(bytes, Ordering::Relaxed);
         let n = self.files_seen.fetch_add(files, Ordering::Relaxed) + files;
-        let prev = self.last_emit.load(Ordering::Relaxed);
-        if n.saturating_sub(prev) >= 8_000
+        // A slow volume may take seconds just to cross a file-count threshold.
+        let now = self.started.elapsed().as_millis() as u64;
+        let prev = self.last_emit_ms.load(Ordering::Relaxed);
+        if now.saturating_sub(prev) >= 100
             && self
-                .last_emit
-                .compare_exchange(prev, n, Ordering::Relaxed, Ordering::Relaxed)
+                .last_emit_ms
+                .compare_exchange(prev, now, Ordering::Relaxed, Ordering::Relaxed)
                 .is_ok()
         {
             (self.on_progress)(
@@ -122,18 +144,22 @@ impl SharedScanEnv {
 pub(crate) struct DirStat {
     pub dev: u64,
     pub ino: Option<u64>,
+    pub birthtime_unix: Option<std::num::NonZeroU64>,
     pub mtime_unix: u64,
 }
 
 pub(crate) struct FileStat {
     pub apparent: u64,
     pub allocated: u64,
+    pub birthtime_unix: Option<std::num::NonZeroU64>,
     pub mtime_unix: u64,
     pub link_count: u64,
     pub dev_ino: Option<(u64, u64)>,
 }
 
 pub(crate) struct DirScanCtx<'a> {
+    #[cfg(target_os = "macos")]
+    pub(super) pacer: &'a mut super::thermal::Pacer,
     pub env: &'a SharedScanEnv,
     pub local: &'a Worker<DirTask>,
     pub shard: &'a mut WorkerShard,
@@ -159,12 +185,25 @@ impl DirScanCtx<'_> {
             }
             return true;
         }
+        let config = &self.env.config;
+        if !config.excluded_paths.is_empty() || config.globs.is_some() {
+            let path = dir.join(raw_name);
+            if config.excluded_paths.contains(&path)
+                || config.globs.as_ref().is_some_and(|set| {
+                    path.strip_prefix(&config.root)
+                        .is_ok_and(|relative| set.is_match(relative))
+                })
+            {
+                self.env.record_skipped_root(&path);
+                return true;
+            }
+        }
         false
     }
 
     fn emit_dir(
         &mut self,
-        parent_id: usize,
+        parent: &DirTask,
         child_path: PathBuf,
         name: String,
         raw_name: Option<Box<[u8]>>,
@@ -183,13 +222,15 @@ impl DirScanCtx<'_> {
         let id = self.env.next_dir.fetch_add(1, Ordering::Relaxed);
         self.shard.dirs.push(DirRec {
             id,
-            parent: parent_id,
+            parent: parent.id,
             name,
             raw_name,
+            birthtime_unix: stat.birthtime_unix,
             mtime_unix: stat.mtime_unix,
         });
         self.env.pending.fetch_add(1, Ordering::Release);
         self.local.push(DirTask {
+            depth: parent.depth.saturating_add(1),
             path: child_path,
             id,
         });
@@ -218,6 +259,7 @@ impl DirScanCtx<'_> {
                 raw_name,
                 apparent: stat.apparent,
                 allocated: stat.allocated,
+                birthtime_unix: stat.birthtime_unix,
                 mtime_unix: stat.mtime_unix,
                 dev_ino: if is_hardlink_candidate {
                     stat.dev_ino
@@ -232,6 +274,56 @@ impl DirScanCtx<'_> {
             self.env.publish_progress(batch.files, batch.bytes, dir);
             batch.files = 0;
             batch.bytes = 0;
+        }
+    }
+
+    fn visit_portable(
+        &mut self,
+        task: &DirTask,
+        raw_name: &OsStr,
+        display: String,
+        meta: &std::fs::Metadata,
+        batch: &mut DirBatch,
+    ) {
+        let dir = &task.path;
+        if crate::cloud::is_placeholder(meta) {
+            self.env.skip_placeholder(&dir.join(raw_name));
+            return;
+        }
+        if meta.is_dir() {
+            let dev = device_id(meta);
+            let ino = dir_identity(meta).map(|(_, i)| i);
+            let raw = raw_name_if_distinct(raw_name, &display);
+            self.emit_dir(
+                task,
+                dir.join(raw_name),
+                display,
+                raw,
+                DirStat {
+                    dev,
+                    ino,
+                    birthtime_unix: super::dag::birthtime_secs(meta),
+                    mtime_unix: mtime_secs(meta),
+                },
+            );
+        } else if meta.is_file() {
+            let (link_count, dev_ino) = unix_link_identity(meta);
+            let raw = raw_name_if_distinct(raw_name, &display);
+            self.emit_file(
+                task.id,
+                dir,
+                display,
+                raw,
+                FileStat {
+                    apparent: meta.len(),
+                    allocated: allocated_bytes(meta),
+                    birthtime_unix: super::dag::birthtime_secs(meta),
+                    mtime_unix: mtime_secs(meta),
+                    link_count,
+                    dev_ino,
+                },
+                batch,
+            );
         }
     }
 
@@ -254,6 +346,17 @@ pub(crate) fn scan_directory(
     #[cfg(target_os = "macos")] bulk_buf: &mut Vec<u8>,
 ) {
     let dir = &task.path;
+    #[cfg(target_os = "macos")]
+    ctx.pacer.boundary();
+    if ctx
+        .env
+        .config
+        .max_depth
+        .is_some_and(|limit| task.depth >= limit)
+    {
+        ctx.env.record_skipped_root(dir);
+        return;
+    }
     if ctx.env.config.skip_volumes_prefix
         && dir.starts_with("/Volumes")
         && !ctx.env.config.root.starts_with("/Volumes")
@@ -269,7 +372,10 @@ pub(crate) fn scan_directory(
     }
 
     #[cfg(target_os = "macos")]
-    if !ctx.env.config.force_read_dir && DarwinBulkReader::new(bulk_buf).read_dir(task, ctx) {
+    if ctx.env.config.journal.is_none()
+        && !ctx.env.config.force_read_dir
+        && DarwinBulkReader::new(bulk_buf).read_dir(task, ctx)
+    {
         return;
     }
 
@@ -284,25 +390,56 @@ impl DirReader for PortableReadDir {
         let rd = match std::fs::read_dir(dir) {
             Ok(r) => r,
             Err(err) => {
-                ctx.env.check_io_error(dir, &err);
+                ctx.env.check_io_error(task.id, dir, &err);
                 return true;
             }
         };
 
         let mut batch = DirBatch::default();
+        let journal = ctx.env.config.journal.as_deref();
+        let (key, cached) = journal.map(|j| j.begin(dir)).unwrap_or_default();
+        // Opening read_dir above still checks current enumeration permission.
+        if let Some(cached) = cached {
+            for name in cached.split_terminator('\0') {
+                #[cfg(target_os = "macos")]
+                ctx.pacer.entry();
+                if ctx.env.stopped() {
+                    return true;
+                }
+                let raw = OsStr::new(name);
+                let display = display_name(raw);
+                if ctx.should_skip(dir, raw, &display) {
+                    continue;
+                }
+                let path = dir.join(raw);
+                match path.symlink_metadata() {
+                    Ok(meta) => ctx.visit_portable(task, raw, display, &meta, &mut batch),
+                    Err(e) => ctx.env.check_io_error(task.id, &path, &e),
+                }
+            }
+            ctx.finish_dir(dir, task.id, batch);
+            return true;
+        }
+        let mut names = key.map(|_| String::new());
         for ent in rd {
+            #[cfg(target_os = "macos")]
+            ctx.pacer.entry();
             if ctx.env.stopped() {
                 return true;
             }
             let ent = match ent {
                 Ok(e) => e,
                 Err(err) => {
-                    ctx.env.check_io_error(dir, &err);
+                    names = None;
+                    ctx.env.check_io_error(task.id, dir, &err);
                     continue;
                 }
             };
 
             let raw_name = ent.file_name();
+            if names.is_some() {
+                super::checkpoint::append(&mut names, &raw_name);
+            }
             let display = display_name(&raw_name);
             if ctx.should_skip(dir, &raw_name, &display) {
                 continue;
@@ -311,61 +448,25 @@ impl DirReader for PortableReadDir {
             let ft = match ent.file_type() {
                 Ok(t) => t,
                 Err(err) => {
-                    ctx.env.check_io_error(&dir.join(&raw_name), &err);
+                    ctx.env.check_io_error(task.id, &dir.join(&raw_name), &err);
                     continue;
                 }
             };
-            if ft.is_symlink() {
+            if ft.is_symlink() || !(ft.is_dir() || ft.is_file()) {
                 continue;
             }
 
-            if ft.is_dir() {
-                let meta = match ent.metadata() {
-                    Ok(m) => m,
-                    Err(err) => {
-                        ctx.env.check_io_error(&dir.join(&raw_name), &err);
-                        continue;
-                    }
-                };
-                let dev = device_id(&meta);
-                let ino = dir_identity(&meta).map(|(_, i)| i);
-                let raw = raw_name_if_distinct(&raw_name, &display);
-                ctx.emit_dir(
-                    task.id,
-                    ent.path(),
-                    display,
-                    raw,
-                    DirStat {
-                        dev,
-                        ino,
-                        mtime_unix: mtime_secs(&meta),
-                    },
-                );
-            } else if ft.is_file() {
-                let meta = match ent.metadata() {
-                    Ok(m) => m,
-                    Err(err) => {
-                        ctx.env.check_io_error(&dir.join(&raw_name), &err);
-                        continue;
-                    }
-                };
-                let (link_count, dev_ino) = unix_link_identity(&meta);
-                let raw = raw_name_if_distinct(&raw_name, &display);
-                ctx.emit_file(
-                    task.id,
-                    dir,
-                    display,
-                    raw,
-                    FileStat {
-                        apparent: meta.len(),
-                        allocated: allocated_bytes(&meta),
-                        mtime_unix: mtime_secs(&meta),
-                        link_count,
-                        dev_ino,
-                    },
-                    &mut batch,
-                );
-            }
+            let meta = match ent.metadata() {
+                Ok(m) => m,
+                Err(err) => {
+                    ctx.env.check_io_error(task.id, &dir.join(&raw_name), &err);
+                    continue;
+                }
+            };
+            ctx.visit_portable(task, &raw_name, display, &meta, &mut batch);
+        }
+        if let (Some(journal), Some(names)) = (journal, names) {
+            journal.record(dir, key, &names);
         }
         ctx.finish_dir(dir, task.id, batch);
         true
@@ -432,7 +533,7 @@ impl DirReader for DarwinBulkReader<'_> {
                 }
                 continue;
             }
-            ctx.env.check_io_error(dir, &err);
+            ctx.env.check_io_error(task.id, dir, &err);
             return true;
         };
         let fd = DirFd(fd);
@@ -445,6 +546,7 @@ impl DirReader for DarwinBulkReader<'_> {
                 | libc::ATTR_CMN_NAME
                 | libc::ATTR_CMN_DEVID
                 | libc::ATTR_CMN_OBJTYPE
+                | libc::ATTR_CMN_CRTIME
                 | libc::ATTR_CMN_MODTIME
                 | libc::ATTR_CMN_FLAGS
                 | libc::ATTR_CMN_FILEID,
@@ -470,6 +572,7 @@ impl DirReader for DarwinBulkReader<'_> {
             if ctx.env.stopped() {
                 return true;
             }
+            ctx.pacer.boundary();
             let count = unsafe {
                 libc::getattrlistbulk(
                     fd.0,
@@ -493,7 +596,7 @@ impl DirReader for DarwinBulkReader<'_> {
                 {
                     return false;
                 }
-                ctx.env.check_io_error(dir, &err);
+                ctx.env.check_io_error(task.id, dir, &err);
                 break;
             }
             if count == 0 {
@@ -535,7 +638,7 @@ impl DirReader for DarwinBulkReader<'_> {
                     if entry_err != 0 {
                         any_entries = true;
                         let io_err = std::io::Error::from_raw_os_error(entry_err as i32);
-                        ctx.env.check_io_error(dir, &io_err);
+                        ctx.env.check_io_error(task.id, dir, &io_err);
                         continue;
                     }
                 }
@@ -580,6 +683,15 @@ impl DirReader for DarwinBulkReader<'_> {
                     cur += 4;
                 }
 
+                let mut birthtime_unix = None;
+                if (ret_common & libc::ATTR_CMN_CRTIME) != 0 {
+                    let size = std::mem::size_of::<libc::timespec>();
+                    if cur + size > entry.len() {
+                        continue;
+                    }
+                    birthtime_unix = std::num::NonZeroU64::new(read_i64(entry, cur).max(0) as u64);
+                    cur += size;
+                }
                 let mut mtime_unix = 0u64;
                 if (ret_common & libc::ATTR_CMN_MODTIME) != 0 {
                     let ts_size = std::mem::size_of::<libc::timespec>();
@@ -649,6 +761,11 @@ impl DirReader for DarwinBulkReader<'_> {
                     continue;
                 }
 
+                if crate::cloud::is_dataless(flags) {
+                    ctx.env.skip_placeholder(&dir.join(raw_os));
+                    continue;
+                }
+
                 if obj_type == VDIR {
                     let is_mntpoint = (mount_status & libc::DIR_MNTSTATUS_MNTPOINT) != 0;
                     let is_firmlink = (flags & SF_FIRMLINK) != 0;
@@ -657,25 +774,31 @@ impl DirReader for DarwinBulkReader<'_> {
                     if is_mntpoint || is_firmlink {
                         match std::fs::metadata(&child_path) {
                             Ok(meta) => {
+                                if crate::cloud::is_placeholder(&meta) {
+                                    ctx.env.skip_placeholder(&child_path);
+                                    continue;
+                                }
                                 dev_id = device_id(&meta);
                                 ino = dir_identity(&meta).map(|(_, i)| i);
                                 mtime_unix = mtime_secs(&meta);
+                                birthtime_unix = super::dag::birthtime_secs(&meta);
                             }
                             Err(err) => {
-                                ctx.env.check_io_error(&child_path, &err);
+                                ctx.env.check_io_error(task.id, &child_path, &err);
                                 continue;
                             }
                         }
                     }
                     let raw = raw_name_if_distinct(raw_os, &display);
                     ctx.emit_dir(
-                        task.id,
+                        task,
                         child_path,
                         display,
                         raw,
                         DirStat {
                             dev: dev_id,
                             ino,
+                            birthtime_unix,
                             mtime_unix,
                         },
                     );
@@ -689,6 +812,7 @@ impl DirReader for DarwinBulkReader<'_> {
                         FileStat {
                             apparent: data_len,
                             allocated: alloc_size,
+                            birthtime_unix,
                             mtime_unix,
                             link_count,
                             dev_ino: file_id.map(|fid| (dev_id, fid)),

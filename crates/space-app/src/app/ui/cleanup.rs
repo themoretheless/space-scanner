@@ -87,7 +87,7 @@ impl SpaceApp {
                                                         egui::Label::new(
                                                             RichText::new(path)
                                                                 .monospace()
-                                                                .size(crate::theme::type_scale::CAPTION)
+                                                                .size(crate::theme::type_scale::caption())
                                                                 .color(MUTED()),
                                                         )
                                                         .truncate(),
@@ -212,7 +212,13 @@ impl SpaceApp {
         }
     }
 
-    fn quick_clean_header_card(&self, ui: &mut egui::Ui, rescan: &mut bool, open_rules: &mut bool) {
+    fn quick_clean_header_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        rescan: &mut bool,
+        open_rules: &mut bool,
+    ) {
+        let mut cancel = false;
         let primary_vol = primary_volume(&self.volumes);
         let found_total = self
             .junk
@@ -233,7 +239,7 @@ impl SpaceApp {
                 if let Some(vol) = primary_vol {
                     ui.horizontal(|ui| {
                         icons::show(ui, Icon::Disk, 18.0, ACCENT());
-                        ui.label(RichText::new(&vol.name).size(type_scale::LEAD).strong());
+                        ui.label(RichText::new(&vol.name).size(type_scale::lead()).strong());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if vol.total > 0 {
                                 ui.label(caption(crate::tr!(
@@ -263,7 +269,7 @@ impl SpaceApp {
                                 ui.spinner();
                                 ui.label(
                                     RichText::new(t("Looking through caches, logs and temp…"))
-                                        .size(type_scale::LEAD)
+                                        .size(type_scale::lead())
                                         .strong(),
                                 );
                             });
@@ -286,7 +292,9 @@ impl SpaceApp {
                                 elapsed
                             )));
                         } else {
-                            let label = if selected_len > 0 {
+                            let label = if !self.review.is_empty() {
+                                t("Selected across tabs")
+                            } else if selected_len > 0 {
                                 t("Ready to clean")
                             } else {
                                 t("Cleanup candidates")
@@ -298,15 +306,27 @@ impl SpaceApp {
                                 } else {
                                     found_total
                                 };
-                                ui.label(
+                                let amount=ui.label(
                                     RichText::new(crate::i18n::bytes(headline))
-                                        .size(type_scale::DISPLAY)
+                                        .size(type_scale::display())
                                         .strong()
                                         .color(if selected_len > 0 { ACCENT() } else { TEXT() }),
                                 );
-                                if selected_len > 0 && found_total > selected_total {
+                                if selected_len>0 {
+                                    amount.on_hover_ui(|ui| {
+                                        ui.label(t("Checked in each section before combining paths"));
+                                        super::source_breakdown(ui,
+                                            (self.junk.selected_count(),self.junk.selected_bytes()),
+                                            (self.downloads.selected_count(),self.downloads.selected_bytes()),
+                                            (self.review.len(),self.review_bytes()));
+                                        ui.label(caption(t("The basket counts each path once and includes a folder’s contents in its total.")));
+                                    });
+                                }
+                                if selected_len > 0
+                                    && (found_total > selected_total || !self.review.is_empty())
+                                {
                                     ui.label(caption(crate::tr!(
-                                        "· found {} total",
+                                        "· Quick clean found {}",
                                         crate::i18n::bytes(found_total)
                                     )));
                                 }
@@ -322,10 +342,11 @@ impl SpaceApp {
                         {
                             *open_rules = true;
                         }
-                        if ui
-                            .add_enabled(!scanning && !self.busy, secondary("Refresh"))
-                            .clicked()
-                        {
+                        if scanning {
+                            if ui.add(secondary("Cancel")).clicked() {
+                                cancel = true;
+                            }
+                        } else if ui.add_enabled(!self.busy, secondary("Refresh")).clicked() {
                             *rescan = true;
                         }
                     });
@@ -350,7 +371,7 @@ impl SpaceApp {
                         ui.add(
                             egui::Label::new(
                                 RichText::new(p.current_path.display().to_string())
-                                    .size(type_scale::CAPTION)
+                                    .size(type_scale::caption())
                                     .monospace()
                                     .color(MUTED()),
                             )
@@ -359,6 +380,9 @@ impl SpaceApp {
                     }
                 }
             });
+        if cancel {
+            self.cancel_quick();
+        }
     }
 
     fn downloads_card(
@@ -391,6 +415,7 @@ impl SpaceApp {
         let selected_count = self.downloads.selected_count();
         let has_installers = self.downloads.has_installers();
         let mut open = self.downloads.open;
+        let mut jump = self.downloads.jump;
         let mut toggle_all = None;
         let mut select_installers = false;
         let mut toggle_item: Option<(usize, bool)> = None;
@@ -438,7 +463,7 @@ impl SpaceApp {
                         None => kind_text.to_owned(),
                     };
 
-                    ui.horizontal(|ui| {
+                    let row = ui.horizontal(|ui| {
                         if ui.checkbox(&mut checked, "").changed() {
                             toggle_item = Some((index, checked));
                         }
@@ -462,7 +487,7 @@ impl SpaceApp {
                                         path: item.path.clone(),
                                         bytes: item.bytes,
                                         is_dir: item.is_dir,
-                                        junk_guard: None,
+                                        origin: crate::app::BasketOrigin::Download,
                                     });
                                     ui.close_menu();
                                 }
@@ -488,15 +513,18 @@ impl SpaceApp {
                             ui.label(
                                 RichText::new(crate::i18n::bytes(item.bytes))
                                     .monospace()
-                                    .size(type_scale::MONO)
+                                    .size(type_scale::mono())
                                     .color(if checked { ACCENT() } else { TEXT() }),
                             );
                         });
                     });
+                    if jump.target == Some(index) {
+                        jump.show(ui, row.response.rect);
+                    }
                 }
             },
         );
-
+        self.downloads.jump = jump;
         self.downloads.open = open;
         if let Some(on) = toggle_all {
             self.downloads.set_all(on);
@@ -527,12 +555,12 @@ impl SpaceApp {
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(t("Local Time Machine snapshots"))
-                                    .size(type_scale::LEAD)
+                                    .size(type_scale::lead())
                                     .strong(),
                             );
                             ui.label(
                                 RichText::new(crate::tr!("{} local snapshots", tm_n))
-                                    .size(type_scale::CAPTION)
+                                    .size(type_scale::caption())
                                     .color(ACCENT()),
                             );
                         });
@@ -558,7 +586,7 @@ fn primary_volume(volumes: &[VolumeInfo]) -> Option<&VolumeInfo> {
         let home_path = Path::new(home_str.as_ref());
         if let Some(v) = volumes
             .iter()
-            .filter(|v| v.total > 0)
+            .filter(|v| !v.offline && v.total > 0)
             .filter(|v| {
                 home_path.starts_with(&v.mount) || v.mount == Path::new("/System/Volumes/Data")
             })
@@ -569,6 +597,6 @@ fn primary_volume(volumes: &[VolumeInfo]) -> Option<&VolumeInfo> {
     }
     volumes
         .iter()
-        .find(|v| v.total > 0)
-        .or_else(|| volumes.first())
+        .find(|v| !v.offline && v.total > 0)
+        .or_else(|| volumes.iter().find(|v| !v.offline))
 }

@@ -10,9 +10,26 @@ use thiserror::Error;
 
 use crate::tree::SpaceTree;
 
+mod v7;
+
 const CACHE_MAGIC: &[u8; 8] = b"SPSCACHE";
 /// Bump when `SpaceTree` / `Node` on-disk schema changes.
-pub const CACHE_VERSION: u32 = 7;
+pub const CACHE_VERSION: u32 = 8;
+
+fn schema_fingerprint() -> &'static [u8; 32] {
+    static ID: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"bincode1:little-endian:fixint:NodeId=u32");
+        for fields in [crate::tree::Node::WIRE_FIELDS, SpaceTree::WIRE_FIELDS] {
+            for part in fields.split_ascii_whitespace() {
+                hash.update(part.as_bytes());
+            }
+        }
+        *hash.finalize().as_bytes()
+    })
+}
+
 const DEFAULT_MAX_CACHE_ENTRIES: usize = 32;
 const LAST_ACCESS_TOUCH_INTERVAL_SECS: u64 = 60;
 const MAX_META_BYTES: u64 = 1024 * 1024;
@@ -29,6 +46,8 @@ pub enum CacheError {
     Encode(String),
     #[error("decode: {0}")]
     Decode(String),
+    #[error("incompatible cache schema (version {0})")]
+    Incompatible(u32),
     #[error("stale or missing cache")]
     Miss,
     #[error("cache directory unavailable")]
@@ -48,6 +67,25 @@ pub struct CacheMeta {
     pub checksum: [u8; 32],
     #[serde(default)]
     pub payload_bytes: u64,
+    /// File paths seen on a complete scan, including files folded into small buckets.
+    #[serde(default)]
+    pub file_count: Option<u64>,
+}
+
+impl From<v7::Meta> for CacheMeta {
+    fn from(m: v7::Meta) -> Self {
+        Self {
+            root_path: m.root_path,
+            root_mtime_secs: m.root_mtime_secs,
+            scanned_at_unix: m.scanned_at_unix,
+            item_count: m.item_count,
+            total_size: m.total_size,
+            last_accessed_unix: m.last_accessed_unix,
+            checksum: m.checksum,
+            payload_bytes: m.payload_bytes,
+            file_count: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -60,19 +98,21 @@ pub struct CacheLoad {
     pub offline: bool,
 }
 
+#[derive(Clone)]
 pub struct CacheStore {
     dir: PathBuf,
-}
-
-impl Clone for CacheStore {
-    fn clone(&self) -> Self {
-        Self {
-            dir: self.dir.clone(),
-        }
-    }
+    compression_level: u8,
 }
 
 impl CacheStore {
+    pub const DEFAULT_LEVEL: u8 = 3;
+
+    /// zstd level for subsequent saves. Readers accept all supported levels.
+    pub fn with_compression_level(mut self, level: u8) -> Self {
+        self.compression_level = level.clamp(1, 9);
+        self
+    }
+
     pub fn open() -> Result<Self, CacheError> {
         let dir = if let Some(override_dir) =
             std::env::var_os("SPACE_CACHE_DIR").filter(|v| !v.is_empty())
@@ -97,7 +137,10 @@ impl CacheStore {
 
     pub fn with_dir(dir: PathBuf) -> Result<Self, CacheError> {
         fs::create_dir_all(&dir)?;
-        Ok(Self { dir })
+        Ok(Self {
+            dir,
+            compression_level: Self::DEFAULT_LEVEL,
+        })
     }
 
     pub fn dir(&self) -> &Path {
@@ -110,16 +153,57 @@ impl CacheStore {
         hash.to_hex().to_string()
     }
 
-    fn paths(&self, root: &Path) -> (PathBuf, PathBuf) {
-        let key = Self::key_for(root);
+    fn pair(&self, key: &str) -> (PathBuf, PathBuf) {
         (
             self.dir.join(format!("{key}.meta")),
             self.dir.join(format!("{key}.bin")),
         )
     }
 
+    fn volume_pair(&self, path_hash: &str, volume: &[u8; 16]) -> (PathBuf, PathBuf) {
+        // Keep the 64 hex-digit layout and an offline-searchable path prefix.
+        let mut h = blake3::Hasher::new();
+        h.update(path_hash.as_bytes());
+        h.update(volume);
+        self.pair(&format!(
+            "{}{}",
+            &path_hash[..32],
+            &h.finalize().to_hex()[..32]
+        ))
+    }
+
+    fn paths(&self, root: &Path) -> Option<(PathBuf, PathBuf)> {
+        let hash = Self::key_for(root);
+        let legacy = self.pair(&hash);
+        let volume = crate::volume_key::identify(root);
+        if let Some(id) = volume {
+            let current = self.volume_pair(&hash, &id);
+            if current.0.exists() || current.1.exists() || !legacy.0.exists() {
+                return Some(current);
+            }
+        } else if root.exists() {
+            return None;
+        }
+        // A missing root cannot tell two disks at the same mount point apart.
+        // A legacy, path-only snapshot is eligible only without a scoped sibling.
+        let mut candidate = None;
+        for entry in fs::read_dir(&self.dir).ok()? {
+            let path = entry.ok()?.path();
+            if path != legacy.0
+                && is_index_meta(&path)
+                && path.file_name()?.to_str()?.starts_with(&hash[..32])
+            {
+                if volume.is_some() || candidate.is_some() {
+                    return None;
+                }
+                candidate = Some((path.clone(), path.with_extension("bin")));
+            }
+        }
+        Some(candidate.unwrap_or(legacy))
+    }
+
     pub fn peek_meta(&self, root: &Path) -> Option<CacheMeta> {
-        let (meta_path, _) = self.paths(root);
+        let (meta_path, _) = self.paths(root)?;
         read_meta_bounded(&meta_path).ok()
     }
 
@@ -130,7 +214,7 @@ impl CacheStore {
 
     /// Load cache enforcing `ttl_days` (`0` = no age limit); auto-deletes corrupt entries.
     pub fn load_with_ttl(&self, root: &Path, ttl_days: u32) -> Result<CacheLoad, CacheError> {
-        let (meta_path, bin_path) = self.paths(root);
+        let (meta_path, bin_path) = self.paths(root).ok_or(CacheError::Miss)?;
         if !meta_path.exists() || !bin_path.exists() {
             return Err(CacheError::Miss);
         }
@@ -138,14 +222,14 @@ impl CacheStore {
         let mut meta: CacheMeta = match read_meta_bounded(&meta_path) {
             Ok(meta) => meta,
             Err(err) => {
-                let _ = self.invalidate(root);
+                let _ = remove_cache_pair(&meta_path);
                 return Err(err);
             }
         };
 
         let now = now_unix();
         if ttl_days > 0 && now.saturating_sub(meta.scanned_at_unix) > u64::from(ttl_days) * 86_400 {
-            let _ = self.invalidate(root);
+            let _ = remove_cache_pair(&meta_path);
             return Err(CacheError::Miss);
         }
 
@@ -157,8 +241,28 @@ impl CacheStore {
             current_mtime > meta.root_mtime_secs
         };
 
+        let checked = |tree: SpaceTree, meta: CacheMeta| {
+            if !offline
+                && tree
+                    .volume_key
+                    .is_some_and(|id| Some(id) != crate::volume_key::identify(root))
+            {
+                return Err(CacheError::Miss);
+            }
+            let stale = stale
+                || (!offline
+                    && tree.volume_key.is_none()
+                    && meta_path == self.pair(&Self::key_for(root)).0);
+            Ok(CacheLoad {
+                tree,
+                meta,
+                offline,
+                stale,
+            })
+        };
         let tree = match read_and_validate_tree(&bin_path, &meta.checksum, meta.payload_bytes) {
             Ok(tree) => tree,
+            Err(err @ CacheError::Incompatible(_)) => return Err(err),
             Err(err) => {
                 // Re-read `.meta` once in case a concurrent `save()` replaced
                 // `.bin` first and `.meta` right after we read `.meta`.
@@ -172,16 +276,11 @@ impl CacheStore {
                             newer_meta.payload_bytes,
                         ) {
                             meta = newer_meta;
-                            return Ok(CacheLoad {
-                                meta,
-                                tree,
-                                stale,
-                                offline,
-                            });
+                            return checked(tree, meta);
                         }
                     }
                 }
-                let _ = self.invalidate(root);
+                let _ = remove_cache_pair(&meta_path);
                 return Err(err);
             }
         };
@@ -191,12 +290,7 @@ impl CacheStore {
             let _ = write_meta_atomic(&meta_path, &meta);
         }
 
-        Ok(CacheLoad {
-            meta,
-            tree,
-            stale,
-            offline,
-        })
+        checked(tree, meta)
     }
 
     pub fn load_if_fresh(&self, root: &Path) -> Result<(CacheMeta, SpaceTree), CacheError> {
@@ -208,8 +302,17 @@ impl CacheStore {
     }
 
     pub fn save(&self, tree: &SpaceTree) -> Result<CacheMeta, CacheError> {
-        let root = Path::new(&tree.root_path);
-        let (meta_path, bin_path) = self.paths(root);
+        if tree.max_depth.is_some() {
+            return Err(CacheError::Encode(
+                "cannot replace an index with a depth-limited scan".into(),
+            ));
+        }
+        let root = &tree.root_fs_path();
+        let volume = crate::volume_key::identify(root).ok_or(CacheError::Miss)?;
+        if tree.volume_key.is_some_and(|key| key != volume) {
+            return Err(CacheError::Miss);
+        }
+        let (meta_path, bin_path) = self.volume_pair(&Self::key_for(root), &volume);
 
         let tmp_bin = unique_tmp_path(&bin_path, "bin");
         let mut tmp_guard = TmpFileGuard::new(&tmp_bin);
@@ -218,9 +321,11 @@ impl CacheStore {
             let mut hw = HashingWriter::new(f);
             hw.write_all(CACHE_MAGIC)?;
             hw.write_all(&CACHE_VERSION.to_le_bytes())?;
+            hw.write_all(schema_fingerprint())?;
             {
-                let mut encoder = zstd::stream::write::Encoder::new(&mut hw, 3)
-                    .map_err(|e| CacheError::Encode(e.to_string()))?;
+                let mut encoder =
+                    zstd::stream::write::Encoder::new(&mut hw, i32::from(self.compression_level))
+                        .map_err(|e| CacheError::Encode(e.to_string()))?;
                 bincode::serialize_into(&mut encoder, tree)
                     .map_err(|e| CacheError::Encode(e.to_string()))?;
                 encoder
@@ -231,15 +336,19 @@ impl CacheStore {
             f.sync_all()?;
             (checksum, payload_bytes)
         };
+        if crate::volume_key::identify(root) != Some(volume) {
+            return Err(CacheError::Miss);
+        }
         fs::rename(&tmp_bin, &bin_path)?;
         tmp_guard.disarm();
 
         let now = now_unix();
         let meta = CacheMeta {
-            root_path: tree.root_path.clone(),
+            root_path: root.display().to_string(),
             root_mtime_secs: path_mtime_secs(root).unwrap_or(0),
             scanned_at_unix: tree.scanned_at_unix,
             item_count: tree.item_count,
+            file_count: (tree.skipped_errors == 0).then(|| tree.node(tree.root).file_count),
             total_size: tree.total_size(),
             last_accessed_unix: now,
             checksum,
@@ -252,10 +361,15 @@ impl CacheStore {
     }
 
     pub fn invalidate(&self, root: &Path) -> Result<(), CacheError> {
-        let (meta_path, bin_path) = self.paths(root);
-        let _ = fs::remove_file(meta_path);
-        let _ = fs::remove_file(bin_path);
-        Ok(())
+        self.remove(root).map(|_| ())
+    }
+
+    /// Returns false only if neither member of the selected pair existed.
+    pub fn remove(&self, root: &Path) -> Result<bool, CacheError> {
+        let Some((path, _)) = self.paths(root) else {
+            return Ok(false);
+        };
+        remove_cache_pair(&path)
     }
 
     pub fn list_recent(&self) -> Result<Vec<CacheMeta>, CacheError> {
@@ -266,7 +380,7 @@ impl CacheStore {
         for entry in fs::read_dir(&self.dir)? {
             let entry = entry?;
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("meta") {
+            if !is_index_meta(&path) || !entry.file_type()?.is_file() {
                 continue;
             }
             if let Ok(meta) = read_meta_bounded(&path) {
@@ -281,14 +395,9 @@ impl CacheStore {
         if !self.dir.exists() {
             return Ok(0);
         }
-        let mut removed = 0usize;
-        for entry in fs::read_dir(&self.dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("meta") {
-                removed += 1;
-            }
-            let _ = fs::remove_file(path);
+        let mut removed = 0;
+        for item in collect_cache_entries(&self.dir)? {
+            removed += usize::from(remove_cache_pair(&item.meta_path)?);
         }
         Ok(removed)
     }
@@ -302,15 +411,14 @@ impl CacheStore {
         for entry in fs::read_dir(&self.dir)? {
             let entry = entry?;
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("meta") {
+            if !is_index_meta(&path) || !entry.file_type()?.is_file() {
                 continue;
             }
             let expired = read_meta_bounded(&path)
                 .ok()
-                .is_none_or(|m| m.scanned_at_unix < cutoff);
+                .is_some_and(|m| m.scanned_at_unix < cutoff);
             if expired {
-                remove_cache_pair(&path);
-                removed += 1;
+                removed += usize::from(remove_cache_pair(&path)?);
             }
         }
         Ok(removed)
@@ -336,7 +444,7 @@ impl CacheStore {
         });
         let mut evicted = 0usize;
         for item in entries.into_iter().skip(max_entries) {
-            remove_cache_pair(&item.meta_path);
+            remove_cache_pair(&item.meta_path)?;
             evicted += 1;
         }
         Ok(evicted)
@@ -368,7 +476,7 @@ impl CacheStore {
             if total <= max_bytes {
                 break;
             }
-            remove_cache_pair(&item.meta_path);
+            remove_cache_pair(&item.meta_path)?;
             total = total.saturating_sub(item.pair_bytes);
             evicted += 1;
         }
@@ -390,13 +498,14 @@ fn collect_cache_entries(dir: &Path) -> Result<Vec<CacheEntryRecord>, CacheError
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("meta") {
+        if !is_index_meta(&path) || !entry.file_type()?.is_file() {
             continue;
         }
         let bin_path = path.with_extension("bin");
-        let stamp = read_meta_bounded(&path)
-            .ok()
-            .map_or(0, |m| m.last_accessed_unix.max(m.scanned_at_unix));
+        let Ok(meta) = read_meta_bounded(&path) else {
+            continue;
+        };
+        let stamp = meta.last_accessed_unix.max(meta.scanned_at_unix);
         let meta_len = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         let bin_len = fs::metadata(&bin_path).map(|m| m.len()).unwrap_or(0);
         entries.push(CacheEntryRecord {
@@ -408,10 +517,30 @@ fn collect_cache_entries(dir: &Path) -> Result<Vec<CacheEntryRecord>, CacheError
     Ok(entries)
 }
 
-fn remove_cache_pair(meta_path: &Path) {
-    let bin_path = meta_path.with_extension("bin");
-    let _ = fs::remove_file(meta_path);
-    let _ = fs::remove_file(bin_path);
+fn is_index_meta(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "meta")
+        && path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|stem| {
+                stem.len() == 64
+                    && stem
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            })
+}
+
+fn remove_cache_pair(meta_path: &Path) -> Result<bool, CacheError> {
+    let mut removed = false;
+    let bin = meta_path.with_extension("bin");
+    for path in [bin.as_path(), meta_path] {
+        match fs::remove_file(path) {
+            Ok(()) => removed = true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(removed)
 }
 
 struct TmpFileGuard<'a> {
@@ -481,11 +610,13 @@ fn read_meta_bounded(meta_path: &Path) -> Result<CacheMeta, CacheError> {
     if bytes.len() as u64 > MAX_META_BYTES {
         return Err(CacheError::Decode("meta exceeds size limit".into()));
     }
-    bincode::DefaultOptions::new()
+    let options = bincode::DefaultOptions::new()
         .with_fixint_encoding()
-        .allow_trailing_bytes()
-        .with_limit(MAX_META_BYTES)
+        .reject_trailing_bytes()
+        .with_limit(MAX_META_BYTES);
+    options
         .deserialize(&bytes)
+        .or_else(|_| options.deserialize::<v7::Meta>(&bytes).map(Into::into))
         .map_err(|e| CacheError::Decode(e.to_string()))
 }
 
@@ -511,13 +642,23 @@ fn read_and_validate_tree(
         return Err(CacheError::Decode("bad magic".into()));
     }
     let ver = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
-    if ver != CACHE_VERSION {
-        return Err(CacheError::Decode("version mismatch".into()));
+    if ver != CACHE_VERSION && ver != 7 {
+        return Err(CacheError::Incompatible(ver));
     }
 
     let mut hasher = blake3::Hasher::new();
     hasher.update(&header);
-    let mut hashed_bytes = 12u64;
+    let mut content_start = header.len() as u64;
+    if ver == CACHE_VERSION {
+        let mut fingerprint = [0u8; 32];
+        file.read_exact(&mut fingerprint)?;
+        if &fingerprint != schema_fingerprint() {
+            return Err(CacheError::Incompatible(ver));
+        }
+        hasher.update(&fingerprint);
+        content_start += fingerprint.len() as u64;
+    }
+    let mut hashed_bytes = content_start;
     let mut buf = [0u8; 64 * 1024];
     loop {
         let n = file.read(&mut buf)?;
@@ -534,17 +675,23 @@ fn read_and_validate_tree(
         return Err(CacheError::Decode("checksum mismatch".into()));
     }
 
-    file.seek(SeekFrom::Start(12))?;
+    file.seek(SeekFrom::Start(content_start))?;
     let tree: SpaceTree = {
         let decoder = zstd::stream::read::Decoder::new(file)
             .map_err(|e| CacheError::Decode(e.to_string()))?;
         let mut bounded = decoder.take(MAX_DECOMPRESSED_BYTES);
-        bincode::DefaultOptions::new()
+        let codec = bincode::DefaultOptions::new()
             .with_fixint_encoding()
             .allow_trailing_bytes()
-            .with_limit(MAX_DECOMPRESSED_BYTES)
-            .deserialize_from(&mut bounded)
-            .map_err(|e| CacheError::Decode(e.to_string()))?
+            .with_limit(MAX_DECOMPRESSED_BYTES);
+        if ver == 7 {
+            codec
+                .deserialize_from::<_, v7::Tree>(&mut bounded)
+                .map(SpaceTree::from)
+        } else {
+            codec.deserialize_from(&mut bounded)
+        }
+        .map_err(|e| CacheError::Decode(e.to_string()))?
     };
     tree.validate()
         .map_err(|msg| CacheError::Decode(msg.into()))?;
@@ -661,6 +808,8 @@ mod tests {
                 file_count: 1,
                 is_dir: true,
                 synthetic: false,
+                permission_denied: false,
+                birthtime_unix: None,
                 mtime_unix: 100,
                 children: Vec::new(),
                 parent: None,
@@ -672,6 +821,9 @@ mod tests {
             hardlink_candidates: 0,
             hardlinks_deduped: 0,
             skipped_roots: Vec::new(),
+            volume_key: None,
+            max_depth: None,
+            include_hidden: None,
             raw_root_bytes: None,
             raw_names: std::collections::HashMap::new(),
         }
@@ -686,6 +838,54 @@ mod tests {
             "space-cache-{name}-{}-{unique}",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn same_path_on_different_volumes_never_reuses_a_foreign_index() {
+        let base = temp_base("by-volume");
+        let root = base.join("data");
+        fs::create_dir_all(&root).unwrap();
+        let store = CacheStore::with_dir(base.join("cache")).unwrap();
+        let tree = crate::scan_path(&root).wait().unwrap();
+        let mut foreign = tree.clone();
+        let mut foreign_id = tree.volume_key.unwrap();
+        foreign_id[0] ^= 1;
+        foreign.volume_key = Some(foreign_id);
+        assert!(matches!(store.save(&foreign), Err(CacheError::Miss)));
+        store.save(&tree).unwrap();
+        let (local, bin) = store.paths(&root).unwrap();
+        let (remote, remote_bin) = store.volume_pair(&CacheStore::key_for(&root), &foreign_id);
+        assert_ne!(local, remote);
+        fs::rename(&local, &remote).unwrap();
+        fs::rename(&bin, &remote_bin).unwrap();
+        assert!(matches!(store.load(&root), Err(CacheError::Miss)));
+        assert!(!store.remove(&root).unwrap());
+        store.save(&tree).unwrap();
+        assert_eq!(store.list_recent().unwrap().len(), 2);
+        assert_eq!(store.load(&root).unwrap().tree.volume_key, tree.volume_key);
+        fs::remove_dir(&root).unwrap();
+        assert!(matches!(store.load(&root), Err(CacheError::Miss)));
+        assert!(!store.remove(&root).unwrap());
+        assert!(remote.exists() && local.exists());
+        remove_cache_pair(&remote).unwrap();
+        assert!(store.load(&root).unwrap().offline);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn cache_levels_are_bounded_and_interoperable() {
+        let base = temp_base("levels");
+        let store = CacheStore::with_dir(base.join("cache")).unwrap();
+        let root = base.join("root");
+        fs::create_dir_all(&root).unwrap();
+        let tree = sample_tree(&root, 123);
+        for level in [0, 1, 3, 9, 255] {
+            let writer = store.clone().with_compression_level(level);
+            assert_eq!(writer.compression_level, level.clamp(1, 9));
+            writer.save(&tree).unwrap();
+            assert_eq!(store.load(&root).unwrap().tree.total_size(), 8);
+        }
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
@@ -716,7 +916,7 @@ mod tests {
         let store = CacheStore::with_dir(cache_dir).unwrap();
         store.save(&sample_tree(&root, now_unix())).unwrap();
 
-        let (meta_path, bin_path) = store.paths(&root);
+        let (meta_path, bin_path) = store.paths(&root).unwrap();
         fs::write(&bin_path, b"NOT_VALID_CACHE").unwrap();
         assert!(matches!(store.load(&root), Err(CacheError::Decode(_))));
         assert!(!meta_path.exists());
@@ -760,6 +960,29 @@ mod tests {
     }
 
     #[test]
+    fn incompatible_schema_is_reported_and_preserved() {
+        let base = temp_base("schema");
+        let store = CacheStore::with_dir(base.join("cache")).unwrap();
+        let root = base.join("root");
+        fs::create_dir_all(&root).unwrap();
+        let mut meta = store.save(&sample_tree(&root, now_unix())).unwrap();
+        let (meta_path, bin) = store.paths(&root).unwrap();
+        let mut bytes = fs::read(&bin).unwrap();
+        assert_eq!(&bytes[12..44], schema_fingerprint());
+        bytes[12] ^= 1;
+        meta.checksum = *blake3::hash(&bytes).as_bytes();
+        fs::write(&bin, &bytes).unwrap();
+        write_meta_atomic(&meta_path, &meta).unwrap();
+        assert!(matches!(
+            store.load(&root),
+            Err(CacheError::Incompatible(CACHE_VERSION))
+        ));
+        assert!(meta_path.exists());
+        assert_eq!(fs::read(&bin).unwrap(), bytes);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn blake3_checksum_catches_payload_bitrot() {
         let base = temp_base("bitrot");
         let root = base.join("root");
@@ -771,7 +994,7 @@ mod tests {
         assert!(meta.payload_bytes > 12);
         assert_ne!(meta.checksum, [0u8; 32]);
 
-        let (meta_path, bin_path) = store.paths(&root);
+        let (meta_path, bin_path) = store.paths(&root).unwrap();
         let mut bytes = fs::read(&bin_path).unwrap();
         let last = bytes.len() - 1;
         bytes[last] ^= 0xFF;

@@ -1,7 +1,8 @@
 //! Rule tags: explicit YAML tags + inferred labels for filtering / bulk prefs.
 
 use crate::rules::{Platform, Risk, Rule};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::LazyLock;
 
 /// Normalize a tag to kebab-case lowercase.
 pub fn normalize_tag(raw: &str) -> String {
@@ -36,24 +37,10 @@ pub fn effective_tags(rule: &Rule) -> Vec<String> {
     set.into_iter().collect()
 }
 
-/// Lower-case alphanumeric tokens of a text, in order.
-fn tokens(text: &str) -> Vec<String> {
+/// Tokens borrow from a single ASCII-lowercased buffer, including across fields.
+fn tokens(text: &str) -> impl Iterator<Item = &str> + Clone {
     text.split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|t| !t.is_empty())
-        .map(|t| t.to_ascii_lowercase())
-        .collect()
-}
-
-/// Whole-token match: a needle such as `edge` must not fire on `knowledge`,
-/// and `amd` must not fire on `amdgpu`. Multi-token needles (`node_modules`,
-/// `places.sqlite`, `typed url`) match as a contiguous token sequence. A plain
-/// plural (`cookie` / `cookies`) is treated as the same token.
-fn contains_tokens(hay: &[String], needle: &[String]) -> bool {
-    if needle.is_empty() || hay.len() < needle.len() {
-        return false;
-    }
-    hay.windows(needle.len())
-        .any(|window| window.iter().zip(needle).all(|(h, n)| same_token(h, n)))
 }
 
 fn same_token(a: &str, b: &str) -> bool {
@@ -63,11 +50,7 @@ fn same_token(a: &str, b: &str) -> bool {
 }
 
 struct Keyword {
-    tokens: Vec<String>,
-    /// `tokens[0] + "s"` for single-token needles.
-    plural: String,
-    /// `tokens[0]` without a trailing `s`, when it has one.
-    singular: Option<String>,
+    tail: Vec<&'static str>,
     tag: &'static str,
 }
 
@@ -140,37 +123,41 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("typed url", "history"),
 ];
 
-/// Keyword needles tokenized once per process, not once per rule.
-fn keyword_table() -> &'static [Keyword] {
-    static TABLE: std::sync::OnceLock<Vec<Keyword>> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| {
-        KEYWORDS
-            .iter()
-            .map(|(needle, tag)| {
-                let tokens = tokens(needle);
-                let first = tokens.first().cloned().unwrap_or_default();
-                Keyword {
-                    plural: format!("{first}s"),
-                    singular: first.strip_suffix('s').map(str::to_string),
-                    tokens,
-                    tag,
-                }
-            })
-            .collect()
-    })
-}
+/// Index the constant vocabulary once. Only a matching first word needs a
+/// lookahead for phrases such as `typed url` and `node_modules`.
+static BY_FIRST_WORD: LazyLock<HashMap<String, Vec<Keyword>>> = LazyLock::new(|| {
+    let mut table = HashMap::<String, Vec<Keyword>>::new();
+    for &(needle, tag) in KEYWORDS {
+        let mut words = tokens(needle);
+        let first = words.next().expect("keyword must contain a word");
+        // Same plain plural rule as same_token, in both directions.
+        let plural = format!("{first}s");
+        let forms = [Some(first), Some(plural.as_str()), first.strip_suffix('s')];
+        for form in forms.into_iter().flatten() {
+            table.entry(form.to_owned()).or_default().push(Keyword {
+                tail: words.clone().collect(),
+                tag,
+            });
+        }
+    }
+    table
+});
 
 /// Infer tags from id / category / paths / risk / platform.
 pub fn infer_tags(rule: &Rule) -> Vec<String> {
     let mut set = BTreeSet::new();
-    let id = rule.id.to_ascii_lowercase();
-    let paths = rule.paths.join("\n").to_ascii_lowercase();
-    let hay_text = format!(
-        "{id}\n{}\n{}\n{}\n{paths}",
-        rule.name, rule.category, rule.description
+    let mut text = format!(
+        "{}\n{}\n{}\n{}",
+        rule.id, rule.name, rule.category, rule.description
     );
-    let hay = tokens(&hay_text);
-    let hay_set: HashSet<&str> = hay.iter().map(String::as_str).collect();
+    let path_start = text.len();
+    for path in &rule.paths {
+        text.push('\n');
+        text.push_str(path);
+    }
+    text.make_ascii_lowercase();
+    let id = &text[..rule.id.len()];
+    let paths = &text[path_start..];
 
     // Category as tag
     let cat_tag = normalize_tag(&rule.category);
@@ -216,27 +203,27 @@ pub fn infer_tags(rule: &Rule) -> Vec<String> {
         set.insert("default-off".into());
     }
 
-    if id.starts_with("x10k-") || id.starts_with("gen-") || id.starts_with("gen-pad") {
+    if id.starts_with("x10k-") || id.starts_with("gen-") {
         set.insert("generated".into());
     } else {
         set.insert("curated".into());
     }
 
-    // Family / stack tags from keywords
-    for keyword in keyword_table() {
-        let hit = match keyword.tokens.as_slice() {
-            [single] => {
-                hay_set.contains(single.as_str())
-                    || hay_set.contains(keyword.plural.as_str())
-                    || keyword
-                        .singular
-                        .as_deref()
-                        .is_some_and(|stem| hay_set.contains(stem))
-            }
-            sequence => contains_tokens(&hay, sequence),
+    let mut words = tokens(&text);
+    while let Some(first) = words.next() {
+        let Some(candidates) = BY_FIRST_WORD.get(first) else {
+            continue;
         };
-        if hit {
-            set.insert(keyword.tag.into());
+        for keyword in candidates {
+            let mut rest = words.clone();
+            if !set.contains(keyword.tag)
+                && keyword
+                    .tail
+                    .iter()
+                    .all(|word| rest.next().is_some_and(|next| same_token(next, word)))
+            {
+                set.insert(keyword.tag.into());
+            }
         }
     }
 
@@ -250,7 +237,7 @@ pub fn infer_tags(rule: &Rule) -> Vec<String> {
     if paths.contains(".config/") || paths.contains("$xdg_") {
         set.insert("xdg".into());
     }
-    if paths.contains("node_modules") || hay_text.contains("**/") {
+    if paths.contains("node_modules") || text.contains("**/") {
         set.insert("project".into());
     }
 
@@ -307,6 +294,51 @@ mod tests {
         assert!(tags.iter().any(|t| t == "kind-cache"));
         assert!(tags.iter().any(|t| t == "danger-safe"));
         assert!(tags.iter().any(|t| t == "electron"));
+    }
+
+    #[test]
+    fn keywords_match_whole_words_and_plain_plurals_across_fields() {
+        let mut rule = sample();
+        rule.id = "gen-neutral".into();
+        rule.category = "archives".into();
+        rule.name = "neutral".into();
+        rule.kind = JunkKind::Other;
+        rule.paths.clear();
+        for &(needle, expected) in KEYWORDS {
+            let words: Vec<_> = needle
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|s| !s.is_empty())
+                .collect();
+            for value in [
+                needle.to_uppercase(),
+                words
+                    .iter()
+                    .map(|s| format!("{s}s"))
+                    .collect::<Vec<_>>()
+                    .join(" / "),
+                words
+                    .iter()
+                    .map(|s| s.strip_suffix('s').unwrap_or(s))
+                    .collect::<Vec<_>>()
+                    .join("-"),
+            ] {
+                rule.description = value.clone();
+                let tags = infer_tags(&rule);
+                assert!(tags.iter().any(|t| t == expected), "{value:?} -> {tags:?}");
+            }
+            rule.description = format!("pre{needle}post");
+            let tags = infer_tags(&rule);
+            assert!(
+                !tags.iter().any(|t| t == expected),
+                "{} -> {tags:?}",
+                rule.description
+            );
+        }
+        rule.description = "typed".into();
+        rule.paths = vec!["URLs".into()];
+        assert!(infer_tags(&rule).iter().any(|t| t == "history"));
+        rule.paths = vec!["other URLs".into()];
+        assert!(!infer_tags(&rule).iter().any(|t| t == "history"));
     }
 
     #[test]

@@ -2,7 +2,14 @@
 //!
 //! Rule packs live under repo `rules/categories/*.yaml` (recursive load; see `rules/README.md`).
 
+// Shared, dependency-free platform predicates compiled into each independent scanner.
+#[path = "../../shared/cloud.rs"]
+mod cloud;
+pub use cloud::is_placeholder;
+
 pub mod clean;
+mod locks;
+pub use locks::check_removal_locks;
 pub mod manager;
 pub mod protection;
 pub mod rules;
@@ -12,8 +19,9 @@ pub mod tags;
 
 pub use clean::{
     clean, clean_with_progress, coalesce_nested_paths, delete_candidates_permanently_with_progress,
-    permanent_delete_fast, revalidate_path, trash_paths_batch, CleanProgress, CleanResult,
-    CleanedItem, DeleteCandidate, DeleteMethod, DeleteStats, TRASH_BATCH_SIZE,
+    delete_candidates_until_cancelled, permanent_delete_fast, revalidate_path, trash_paths_batch,
+    CleanProgress, CleanResult, CleanedItem, DeleteCandidate, DeleteMethod, DeleteStats,
+    TRASH_BATCH_SIZE,
 };
 pub use manager::{
     CategoryPolicy, CategoryRow, KindRow, ManagerStats, PrefsError, RiskRow, RuleFilter,

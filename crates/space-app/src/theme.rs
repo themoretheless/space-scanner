@@ -1,5 +1,7 @@
 //! Visual language: deep charcoal + amber accent — map-first, quiet chrome.
 
+mod chart;
+pub use chart::ChartPalette;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 
@@ -233,14 +235,46 @@ pub fn DANGER() -> Color32 {
     pal().danger
 }
 
-/// Type scale (px). Captions are the smallest text in the app.
+/// Shared by egui widgets and custom-painted labels in the same UI thread.
+/// Keep size changes absolute so switching modes never accumulates rounding.
 pub mod type_scale {
-    pub const CAPTION: f32 = 12.0;
-    pub const MONO: f32 = 13.0;
-    pub const BODY: f32 = 14.0;
-    pub const LEAD: f32 = 16.0;
-    pub const TITLE: f32 = 18.0;
-    pub const DISPLAY: f32 = 22.0;
+    use egui::{FontId, TextStyle};
+    use std::cell::Cell;
+    thread_local! { static BODY:Cell<u8>=const{Cell::new(14)}; }
+
+    pub fn body() -> f32 {
+        f32::from(BODY.get())
+    }
+    pub fn caption() -> f32 {
+        (body() - 2.).max(12.)
+    }
+    pub fn mono() -> f32 {
+        body() - 1.
+    }
+    pub fn lead() -> f32 {
+        body() + 2.
+    }
+    pub fn title() -> f32 {
+        body() + 4.
+    }
+    pub fn display() -> f32 {
+        body() + 8.
+    }
+
+    pub fn apply(ctx: &egui::Context, base: u8) {
+        BODY.set(base);
+        ctx.style_mut(|style| {
+            for (kind, font) in [
+                (TextStyle::Small, FontId::proportional(caption())),
+                (TextStyle::Monospace, FontId::monospace(mono())),
+                (TextStyle::Heading, FontId::proportional(title())),
+                (TextStyle::Body, FontId::proportional(body())),
+                (TextStyle::Button, FontId::proportional(body())),
+            ] {
+                style.text_styles.insert(kind, font);
+            }
+        });
+    }
 }
 
 /// Spacing and shape scale (px).
@@ -316,30 +350,61 @@ fn base_style(ctx: &egui::Context) {
     style.spacing.indent = 12.0;
     style.interaction.show_tooltips_only_when_still = false;
     style.interaction.tooltip_delay = 0.25;
-    // egui's default Small is 9 px; nothing in this app should be smaller than 12.
-    style.text_styles.insert(
-        egui::TextStyle::Small,
-        egui::FontId::proportional(type_scale::CAPTION),
-    );
-    style.text_styles.insert(
-        egui::TextStyle::Monospace,
-        egui::FontId::monospace(type_scale::MONO),
-    );
-    style.text_styles.insert(
-        egui::TextStyle::Heading,
-        egui::FontId::proportional(type_scale::TITLE),
-    );
-    style
-        .text_styles
-        .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
-    style
-        .text_styles
-        .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
     ctx.set_style(style);
+    type_scale::apply(ctx, 14);
 }
 
 /// Geist (bundled, OFL) for UI text; system Arial behind it covers Cyrillic / symbols.
 fn install_fonts(ctx: &egui::Context) {
+    static DEFINITIONS: std::sync::OnceLock<FontDefinitions> = std::sync::OnceLock::new();
+    ctx.set_fonts(DEFINITIONS.get_or_init(font_definitions).clone());
+}
+
+// Two optional system faces. epaint also owns a parsed copy of each.
+// Keep the read bounded even if a file grows between stat and read.
+const SYSTEM_FACE_LIMIT: usize = 1536 * 1024;
+
+fn system_face(path: &str) -> Option<Vec<u8>> {
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    read_face(file, meta.len())
+}
+
+fn read_face(reader: impl std::io::Read, len: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let len = usize::try_from(len).ok()?;
+    if !(12..=SYSTEM_FACE_LIMIT).contains(&len) {
+        return None;
+    }
+    let mut bytes = vec![0; len];
+    let mut bounded = reader.take((len + 1) as u64);
+    bounded.read_exact(&mut bytes).ok()?;
+    if bounded.read(&mut [0]).ok()? != 0 {
+        return None;
+    }
+    ab_glyph::FontRef::try_from_slice(&bytes).ok()?;
+    Some(bytes)
+}
+
+#[test]
+fn fallback_font_reads_are_bounded_even_if_the_size_changes() {
+    let data = include_bytes!("../assets/fonts/Geist-Regular.ttf");
+    assert!(read_face(&data[..], data.len() as u64).is_some());
+    for len in [0, 11, data.len() - 1, data.len() + 1, SYSTEM_FACE_LIMIT + 1] {
+        assert!(read_face(&data[..], len as u64).is_none());
+    }
+    assert!(read_face(&[0u8; 128][..], 128).is_none());
+    let mut bytes = std::io::Cursor::new(data);
+    assert!(read_face(&mut bytes, u64::MAX).is_none());
+    assert_eq!(bytes.position(), 0);
+}
+
+/// The face list the interface is drawn with. Split from [`install_fonts`] so the fallback chain
+/// can be checked without a live context.
+fn font_definitions() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     fonts.font_data.insert(
         "geist".to_owned(),
@@ -355,11 +420,21 @@ fn install_fonts(ctx: &egui::Context) {
     );
 
     // Arial (~0.7MB) covers Cyrillic without loading SFNS (7.5MB) which can jetsam the process.
-    let fallback = std::fs::read("/System/Library/Fonts/Supplemental/Arial.ttf").ok();
+    let fallback = system_face("/System/Library/Fonts/Supplemental/Arial.ttf");
     if let Some(bytes) = fallback {
         fonts
             .font_data
             .insert("arial".to_owned(), Arc::new(FontData::from_owned(bytes)));
+    }
+
+    // Geist, Arial and Ubuntu-Light have no modifier or triangle glyphs: ⌥ (U+2325), ⌫ (U+232B),
+    // ▾ (U+25BE) and ▸ (U+25B8) fall back to Hack/Geist Mono, and on macOS Apple Symbols covers the
+    // keyboard symbols (~0.9MB, the same order as the Arial fallback above).
+    if let Some(bytes) = system_face("/System/Library/Fonts/Apple Symbols.ttf") {
+        fonts.font_data.insert(
+            "apple-symbols".to_owned(),
+            Arc::new(FontData::from_owned(bytes)),
+        );
     }
 
     for (family, primary) in [
@@ -371,10 +446,15 @@ fn install_fonts(ctx: &egui::Context) {
             if fonts.font_data.contains_key("arial") {
                 list.insert(1, "arial".to_owned());
             }
+            for extra in ["apple-symbols", "Hack", "geist-mono"] {
+                if fonts.font_data.contains_key(extra) && !list.iter().any(|name| name == extra) {
+                    list.push(extra.to_owned());
+                }
+            }
         }
     }
 
-    ctx.set_fonts(fonts);
+    fonts
 }
 
 /// Well-spaced folder hues — brighter, clearer (charcoal map + amber family).
@@ -396,7 +476,21 @@ const DIR_HUES: &[f32] = &[
 /// Minimum squared RGB distance so adjacent wedges read as different.
 const MIN_COLOR_DIST2: i32 = 55 * 55;
 
-/// Files by extension; folders get stable distinct hues (not flat gray).
+pub fn ink_on(fill: Color32) -> Color32 {
+    let rgb = egui::Rgba::from(fill);
+    let luminance = rgb.r() * 0.2126 + rgb.g() * 0.7152 + rgb.b() * 0.0722;
+    if luminance > 0.179 {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    }
+}
+
+pub fn muted_folder() -> Color32 {
+    DIR().lerp_to_gamma(MUTED(), 0.45)
+}
+
+/// Stable hues for folders and extension-based colors for files.
 pub fn color_for(name: &str, is_dir: bool) -> Color32 {
     if is_dir {
         return color_for_dir(name);
@@ -427,6 +521,9 @@ pub fn color_for_adjacent(
 
 /// Child ring: related to parent, but siblings still clearly distinct.
 pub fn color_child_of(parent: Color32, sibling_index: usize, avoid: &[Color32]) -> Color32 {
+    if let Some(c) = ChartPalette::pick(sibling_index, avoid) {
+        return c;
+    }
     let (h, s0, v0) = rgb_to_hsv(parent);
     // Step around the wheel so neighbors don't melt together.
     let step = 38.0;
@@ -472,6 +569,9 @@ pub fn sibling_palette(items: &[(&str, bool)]) -> Vec<Color32> {
 
 /// Hue by rank among siblings, bright enough to read on the charcoal map.
 fn pick_ranked_color(name: &str, sibling_index: usize, avoid: &[Color32]) -> Color32 {
+    if let Some(c) = ChartPalette::pick(sibling_index, avoid) {
+        return c;
+    }
     let n = DIR_HUES.len();
     for offset in 0..n {
         let slot = (sibling_index + offset) % n;
@@ -491,6 +591,9 @@ fn color_for_dir(name: &str) -> Color32 {
 
 fn pick_dir_color(name: &str, sibling_index: usize, avoid: &[Color32]) -> Color32 {
     let preferred = (fnv1a(name) as usize).wrapping_add(sibling_index.wrapping_mul(3));
+    if let Some(c) = ChartPalette::pick(preferred, avoid) {
+        return c;
+    }
     let n = DIR_HUES.len();
     for offset in 0..n {
         let slot = (preferred + offset) % n;
@@ -541,6 +644,11 @@ pub fn extension_of(name: &str) -> &str {
 
 pub fn color_for_ext(ext: &str) -> Color32 {
     let key = ext.to_ascii_lowercase();
+    if ChartPalette::active() != ChartPalette::Default {
+        if let Some(c) = ChartPalette::pick(fnv1a(&key) as usize, &[]) {
+            return c;
+        }
+    }
     match key.as_str() {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "svg" | "bmp" | "tiff" => {
             Color32::from_rgb(72, 160, 210)
@@ -645,6 +753,30 @@ pub fn paint_focus_ring(painter: &egui::Painter, rect: egui::Rect) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn symbol_fallbacks_close_the_modifier_and_triangle_gap() {
+        let fonts = font_definitions();
+        let proportional = &fonts.families[&FontFamily::Proportional];
+        let monospace = &fonts.families[&FontFamily::Monospace];
+        // Geist is first, so the interface keeps its face; the fallbacks are what render
+        // glyphs Geist lacks instead of a tofu box.
+        assert_eq!(proportional.first().map(String::as_str), Some("geist"));
+        assert_eq!(monospace.first().map(String::as_str), Some("geist-mono"));
+        for family in [proportional, monospace] {
+            assert!(family.iter().any(|name| name == "Hack"), "triangles ▾/▸");
+            assert!(
+                family.iter().any(|name| name == "geist-mono"),
+                "backspace ⌫"
+            );
+        }
+        if std::path::Path::new("/System/Library/Fonts/Apple Symbols.ttf").exists() {
+            assert!(fonts.font_data.contains_key("apple-symbols"));
+            for family in [proportional, monospace] {
+                assert!(family.iter().any(|name| name == "apple-symbols"), "⌥ ⌘ ⌫");
+            }
+        }
+    }
+
     fn relative_luminance(c: Color32) -> f64 {
         fn channel(v: u8) -> f64 {
             let s = f64::from(v) / 255.0;
@@ -662,6 +794,18 @@ mod tests {
         let lb = relative_luminance(b);
         let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
         (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn both_chart_palettes_support_legible_text() {
+        for scheme in [ChartPalette::Bright, ChartPalette::MediumContrast] {
+            for &color in scheme.colors().unwrap() {
+                assert!(
+                    contrast_ratio(color, ink_on(color)) >= 4.5,
+                    "{scheme:?} {color:?}"
+                );
+            }
+        }
     }
 
     #[test]

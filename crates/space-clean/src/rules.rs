@@ -587,74 +587,126 @@ fn catalog_cache_path(fingerprint: &SourceFingerprint) -> Option<(PathBuf, blake
 
 /// On-disk catalog: inferred tags are a per-rule index list into a small
 /// dictionary (a few hundred distinct names) instead of 1.5M repeated strings.
-#[derive(Serialize, Deserialize)]
-struct CompactCatalog {
-    pack: RulePack,
+#[derive(Serialize)]
+struct CompactCatalog<P = RulePack> {
+    pack: P,
     inferred_names: Vec<String>,
     inferred: Vec<Vec<u32>>,
 }
 
-impl CompactCatalog {
-    fn from_pack(pack: &RulePack) -> Self {
-        let mut names: Vec<String> = Vec::new();
-        let mut positions: HashMap<&str, u32> = HashMap::new();
-        let mut inferred = Vec::with_capacity(pack.rules.len());
-        for rule in &pack.rules {
-            inferred.push(
-                rule.inferred_tags
-                    .iter()
-                    .map(|tag| {
-                        *positions.entry(tag.as_str()).or_insert_with(|| {
-                            names.push(tag.clone());
-                            (names.len() - 1) as u32
-                        })
-                    })
-                    .collect::<Vec<u32>>(),
-            );
-        }
-        let rules = pack
-            .rules
-            .par_iter()
-            .map(|rule| Rule {
-                inferred_tags: Vec::new(),
-                ..rule.clone()
-            })
-            .collect();
-        Self {
-            pack: RulePack {
-                rules,
-                sources: pack.sources.clone(),
-            },
-            inferred_names: names,
-            inferred,
-        }
-    }
+/// Zero-copy view of the same payload. Decoding it borrows every string from the
+/// payload slice instead of allocating a `String` per rule field in the sequential
+/// pass; the owned pack is then built in parallel by [`BorrowedCatalog::into_pack`].
+#[derive(Deserialize)]
+struct BorrowedCatalog<'a> {
+    #[serde(borrow)]
+    pack: BorrowedRulePack<'a>,
+    #[serde(borrow)]
+    inferred_names: Vec<&'a str>,
+    inferred: Vec<Vec<u32>>,
+}
 
+#[derive(Deserialize)]
+struct BorrowedRulePack<'a> {
+    #[serde(borrow)]
+    rules: Vec<BorrowedRule<'a>>,
+    sources: Vec<PathBuf>,
+}
+
+/// Field order mirrors [`Rule`] exactly: bincode is positional.
+#[derive(Deserialize)]
+struct BorrowedRule<'a> {
+    #[serde(borrow)]
+    id: &'a str,
+    #[serde(borrow)]
+    name: &'a str,
+    #[serde(borrow)]
+    description: &'a str,
+    #[serde(borrow)]
+    category: &'a str,
+    platform: Platform,
+    risk: Risk,
+    kind: JunkKind,
+    default_enabled: bool,
+    min_age_days: u64,
+    #[serde(borrow)]
+    paths: Vec<&'a str>,
+    #[serde(borrow)]
+    include_globs: Vec<&'a str>,
+    #[serde(borrow)]
+    exclude_globs: Vec<&'a str>,
+    #[serde(borrow)]
+    required_ancestor_globs: Vec<&'a str>,
+    match_directories: bool,
+    max_depth: usize,
+    delete_mode: DeleteMode,
+    report_only: bool,
+    #[serde(borrow)]
+    tags: Vec<&'a str>,
+    /// The encoder stores an empty list here and keeps the indices separately; reading it
+    /// keeps the positional format aligned with [`Rule`].
+    #[allow(dead_code)]
+    #[serde(borrow)]
+    inferred_tags: Vec<&'a str>,
+}
+
+impl BorrowedCatalog<'_> {
     fn into_pack(self) -> Option<RulePack> {
         let Self {
-            mut pack,
+            pack: BorrowedRulePack { rules, sources },
             inferred_names,
             inferred,
         } = self;
-        if inferred.len() != pack.rules.len() {
+        if inferred.len() != rules.len() {
             return None;
         }
         let names = &inferred_names;
-        let ok = pack
-            .rules
-            .par_iter_mut()
+        let materialized: Vec<Option<Rule>> = rules
+            .into_par_iter()
             .zip(inferred.into_par_iter())
             .map(|(rule, indices)| {
-                let mut tags = Vec::with_capacity(indices.len());
+                let mut inferred_tags = Vec::with_capacity(indices.len());
                 for index in indices {
-                    tags.push(names.get(index as usize)?.clone());
+                    inferred_tags.push((*names.get(index as usize)?).to_owned());
                 }
-                rule.inferred_tags = tags;
-                Some(())
+                Some(Rule {
+                    id: rule.id.to_owned(),
+                    name: rule.name.to_owned(),
+                    description: rule.description.to_owned(),
+                    category: rule.category.to_owned(),
+                    platform: rule.platform,
+                    risk: rule.risk,
+                    kind: rule.kind,
+                    default_enabled: rule.default_enabled,
+                    min_age_days: rule.min_age_days,
+                    paths: rule.paths.into_iter().map(str::to_owned).collect(),
+                    include_globs: rule.include_globs.into_iter().map(str::to_owned).collect(),
+                    exclude_globs: rule.exclude_globs.into_iter().map(str::to_owned).collect(),
+                    required_ancestor_globs: rule
+                        .required_ancestor_globs
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect(),
+                    match_directories: rule.match_directories,
+                    max_depth: rule.max_depth,
+                    delete_mode: rule.delete_mode,
+                    report_only: rule.report_only,
+                    tags: rule.tags.into_iter().map(str::to_owned).collect(),
+                    inferred_tags,
+                })
             })
-            .all(|outcome| outcome.is_some());
-        ok.then_some(pack)
+            .collect();
+        let rules = materialized.into_iter().collect::<Option<Vec<_>>>()?;
+        Some(RulePack { rules, sources })
     }
+}
+
+/// Content digest of the catalog payload. The payload is close to a gigabyte, so the tree
+/// hash is joined in parallel; small inputs stay serial inside blake3 itself.
+fn blake3_hash_parallel(bytes: &[u8]) -> blake3::Hash {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update_rayon(bytes);
+    hasher.finalize()
 }
 
 fn read_catalog_cache(path: &Path, key: &blake3::Hash) -> Option<RulePack> {
@@ -665,10 +717,10 @@ fn read_catalog_cache(path: &Path, key: &blake3::Hash) -> Option<RulePack> {
         return None;
     }
     let (checksum, payload) = bytes.split_at_checked(32)?;
-    if blake3::hash(payload).as_bytes() != checksum {
+    if blake3_hash_parallel(payload).as_bytes() != checksum {
         return None;
     }
-    let catalog: CompactCatalog = bincode::DefaultOptions::new()
+    let catalog: BorrowedCatalog = bincode::DefaultOptions::new()
         .with_fixint_encoding()
         .with_limit(payload.len() as u64)
         .reject_trailing_bytes()
@@ -677,13 +729,54 @@ fn read_catalog_cache(path: &Path, key: &blake3::Hash) -> Option<RulePack> {
     catalog.into_pack()
 }
 
-fn write_catalog_cache(path: &Path, key: &blake3::Hash, pack: &RulePack) -> Result<()> {
-    let payload = bincode::serialize(&CompactCatalog::from_pack(pack))?;
-    let mut bytes = Vec::with_capacity(payload.len() + 64);
-    bytes.extend_from_slice(key.as_bytes());
-    bytes.extend_from_slice(blake3::hash(&payload).as_bytes());
-    bytes.extend_from_slice(&payload);
-    write_atomic(path, &bytes)?;
+/// Borrow the freshly parsed catalog before sharing it. The v4 payload
+/// stores empty inferred_tags in each rule and follows the pack with indices.
+fn encode_catalog_cache(key: &blake3::Hash, pack: &mut RulePack) -> Result<Vec<u8>> {
+    let saved: Vec<_> = pack
+        .rules
+        .iter_mut()
+        .map(|rule| std::mem::take(&mut rule.inferred_tags))
+        .collect();
+    let mut inferred_names = Vec::new();
+    let mut positions = HashMap::new();
+    let mut inferred = Vec::with_capacity(saved.len());
+    for tags in &saved {
+        let mut indices = Vec::with_capacity(tags.len());
+        for tag in tags {
+            let index = positions.entry(tag.as_str()).or_insert_with(|| {
+                inferred_names.push(tag.clone());
+                (inferred_names.len() - 1) as u32
+            });
+            indices.push(*index);
+        }
+        inferred.push(indices);
+    }
+
+    let catalog = CompactCatalog {
+        pack: &*pack,
+        inferred_names,
+        inferred,
+    };
+    let mut bytes = vec![0; 64];
+    // Repeatedly growing a catalog-sized buffer can retain old allocations
+    // across refreshes. Size it once, keeping room for the key and checksum.
+    let encoded = bincode::serialized_size(&catalog).and_then(|size| {
+        bytes.reserve_exact(size as usize);
+        bincode::serialize_into(&mut bytes, &catalog)
+    });
+    // Restore even on an encoding error. Caching is optional for the caller.
+    for (rule, tags) in pack.rules.iter_mut().zip(saved) {
+        rule.inferred_tags = tags;
+    }
+    encoded?;
+    let checksum = blake3_hash_parallel(&bytes[64..]);
+    bytes[..32].copy_from_slice(key.as_bytes());
+    bytes[32..64].copy_from_slice(checksum.as_bytes());
+    Ok(bytes)
+}
+
+fn write_catalog_cache(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_atomic(path, bytes)?;
     prune_superseded_catalog_caches(path);
     Ok(())
 }
@@ -751,29 +844,71 @@ impl RuleIndex {
                 .map(|(index, rule)| (rule.id.clone(), index))
                 .collect()
         };
-        // Tally with borrowed keys (22M tag occurrences for 1.5M rules), then
-        // own the few hundred distinct names once.
+        // Tally with borrowed keys (22M tag occurrences for 1.5M rules), then own the few
+        // hundred distinct names once. Chunks build independent borrowed-key maps; merging
+        // touches only the small dictionary and the host list stays ordered by chunk index.
+        struct Chunk<'a> {
+            by_category: HashMap<&'a str, Vec<usize>>,
+            tag_counts: HashMap<&'a str, (usize, usize)>,
+            host: Vec<usize>,
+            host_categories: HashSet<&'a str>,
+            host_kinds: HashSet<JunkKind>,
+        }
+        let chunk_len = (rules.len() / 64).clamp(1024, 16_384);
+        let chunks: Vec<Chunk<'_>> = rules
+            .par_chunks(chunk_len)
+            .enumerate()
+            .map(|(chunk_index, slice)| {
+                let base = chunk_index * chunk_len;
+                let mut by_category: HashMap<&str, Vec<usize>> = HashMap::new();
+                let mut tag_counts: HashMap<&str, (usize, usize)> = HashMap::new();
+                let mut host = Vec::new();
+                let mut host_categories = HashSet::new();
+                let mut host_kinds = HashSet::new();
+                for (offset, rule) in slice.iter().enumerate() {
+                    let index = base + offset;
+                    let on_host = rule.platform.matches_host();
+                    by_category
+                        .entry(rule.category.as_str())
+                        .or_default()
+                        .push(index);
+                    for tag in &rule.tags {
+                        let counts = tag_counts.entry(tag.as_str()).or_insert((0, 0));
+                        counts.0 += 1;
+                        counts.1 += usize::from(on_host);
+                    }
+                    if on_host {
+                        host.push(index);
+                        host_categories.insert(rule.category.as_str());
+                        host_kinds.insert(rule.kind);
+                    }
+                }
+                Chunk {
+                    by_category,
+                    tag_counts,
+                    host,
+                    host_categories,
+                    host_kinds,
+                }
+            })
+            .collect();
         let mut by_category: HashMap<&str, Vec<usize>> = HashMap::new();
         let mut tag_counts: HashMap<&str, (usize, usize)> = HashMap::new();
         let mut host = Vec::new();
         let mut host_categories = HashSet::new();
         let mut host_kinds = HashSet::new();
-        for (index, rule) in rules.iter().enumerate() {
-            let on_host = rule.platform.matches_host();
-            by_category
-                .entry(rule.category.as_str())
-                .or_default()
-                .push(index);
-            for tag in &rule.tags {
-                let counts = tag_counts.entry(tag.as_str()).or_insert((0, 0));
-                counts.0 += 1;
-                counts.1 += usize::from(on_host);
+        for chunk in chunks {
+            for (name, mut positions) in chunk.by_category {
+                by_category.entry(name).or_default().append(&mut positions);
             }
-            if on_host {
-                host.push(index);
-                host_categories.insert(rule.category.as_str());
-                host_kinds.insert(rule.kind);
+            for (name, counts) in chunk.tag_counts {
+                let total = tag_counts.entry(name).or_insert((0, 0));
+                total.0 += counts.0;
+                total.1 += counts.1;
             }
+            host.extend(chunk.host);
+            host_categories.extend(chunk.host_categories);
+            host_kinds.extend(chunk.host_kinds);
         }
         Self {
             sorted_by_id,
@@ -882,17 +1017,23 @@ impl RulePack {
             .as_ref()
             .and_then(|(path, key)| read_catalog_cache(path, key));
         let disk_hit = cached.is_some();
-        let pack = Arc::new(cached.map(Ok).unwrap_or_else(|| Self::load_many(dirs))?);
+        let mut pack = cached.map(Ok).unwrap_or_else(|| Self::load_many(dirs))?;
+        // Encode outside the shared lock. Publish only after rechecking sources.
+        let pending = match disk_path {
+            Some((path, key)) if !disk_hit => encode_catalog_cache(&key, &mut pack)
+                .ok()
+                .map(|bytes| (path, bytes)),
+            _ => None,
+        };
+        let pack = Arc::new(pack);
         let _ = pack.index();
         // Do not cache a catalog if its files changed while it was being parsed.
         let mut cache = SHARED_PACK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if source_fingerprint(dirs)? == fingerprint {
-            if !disk_hit {
-                if let Some((path, key)) = disk_path.as_ref() {
-                    let _ = write_catalog_cache(path, key, &pack);
-                }
+            if let Some((path, bytes)) = pending {
+                let _ = write_catalog_cache(&path, &bytes);
             }
             *cache = Some((fingerprint, Arc::clone(&pack)));
         } else {
@@ -1285,6 +1426,60 @@ mod tests {
     }
 
     #[test]
+    fn compact_cache_matches_v4_layout_and_preserves_the_original_tags() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut pack = RulePack {
+            rules: serde_json::from_value(serde_json::json!([
+                {"id":"one","name":"First","paths":["/a"],"tags":["explicit","rust"],
+                 "inferred_tags":["rust","shared"]},
+                {"id":"two","name":"Second","paths":["/b"],"inferred_tags":[]},
+                {"id":"three","name":"Third","paths":["/c"],"inferred_tags":["shared","cache","rust"]}
+            ])).unwrap(),
+            sources: vec![PathBuf::from("source.yaml")],
+        };
+        let original = bincode::serialize(&pack).unwrap();
+        let mut bare = pack.clone();
+        for rule in &mut bare.rules {
+            rule.inferred_tags.clear();
+        }
+        let expected = bincode::serialize(&(
+            bare,
+            ["rust", "shared", "cache"].as_slice(),
+            vec![vec![0u32, 1], vec![], vec![1, 2, 0]],
+        ))
+        .unwrap();
+        let path = tmp.path().join("pack.bin");
+        let key = blake3::hash(b"source");
+        let encoded = encode_catalog_cache(&key, &mut pack).unwrap();
+        write_catalog_cache(&path, &encoded).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(&bytes[..32], key.as_bytes());
+        assert_eq!(&bytes[32..64], blake3::hash(&expected).as_bytes());
+        assert_eq!(&bytes[64..], expected);
+        assert_eq!(bincode::serialize(&pack).unwrap(), original);
+        let restored = read_catalog_cache(&path, &key).unwrap();
+        assert_eq!(bincode::serialize(&restored).unwrap(), original);
+        // Fail before publishing the file. The caller can still use the catalog.
+        let invalid = path.join("unwritable.bin");
+        assert!(write_catalog_cache(&invalid, &encoded).is_err());
+        assert_eq!(bincode::serialize(&pack).unwrap(), original);
+
+        // Serde fails on a non-UTF-8 source after serializing the rules.
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let mut bad_source = pack.clone();
+            bad_source.sources[0] = std::ffi::OsStr::from_bytes(b"\xff").into();
+            assert!(encode_catalog_cache(&key, &mut bad_source).is_err());
+            assert_eq!(
+                bincode::serialize(&bad_source.rules).unwrap(),
+                bincode::serialize(&pack.rules).unwrap()
+            );
+            assert_eq!(fs::read(path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
     fn persisted_catalog_checks_key_payload_and_recovers_by_replacement() {
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
@@ -1293,10 +1488,11 @@ mod tests {
             "rules:\n- id: cache\n  name: Cache\n  description: fixture\n  paths: [/tmp/cache]\n",
         )
         .unwrap();
-        let pack = RulePack::load_many(std::slice::from_ref(&root.to_path_buf())).unwrap();
+        let mut pack = RulePack::load_many(std::slice::from_ref(&root.to_path_buf())).unwrap();
         let key = blake3::hash(b"source version one");
         let path = root.join("catalog.bin");
-        write_catalog_cache(&path, &key, &pack).unwrap();
+        let encoded = encode_catalog_cache(&key, &mut pack).unwrap();
+        write_catalog_cache(&path, &encoded).unwrap();
         let restored = read_catalog_cache(&path, &key).unwrap();
         assert_eq!(
             serde_json::to_value(&pack).unwrap(),
@@ -1309,7 +1505,8 @@ mod tests {
         assert!(read_catalog_cache(&path, &key).is_none());
         fs::write(&path, b"truncated").unwrap();
         assert!(read_catalog_cache(&path, &key).is_none());
-        write_catalog_cache(&path, &key, &pack).unwrap();
+        let encoded = encode_catalog_cache(&key, &mut pack).unwrap();
+        write_catalog_cache(&path, &encoded).unwrap();
         assert!(read_catalog_cache(&path, &key).is_some());
     }
 
@@ -1484,7 +1681,7 @@ mod tests {
             "rules:\n- id: cache\n  name: Cache\n  description: fixture\n  paths: [/tmp/cache]\n",
         )
         .unwrap();
-        let pack = RulePack::load_many(std::slice::from_ref(&root.to_path_buf())).unwrap();
+        let mut pack = RulePack::load_many(std::slice::from_ref(&root.to_path_buf())).unwrap();
         let cache_dir = root.join("catalog");
         fs::create_dir_all(&cache_dir).unwrap();
         let stale_large = cache_dir.join("stale-old.bin");
@@ -1500,7 +1697,8 @@ mod tests {
 
         let current = cache_dir.join("current.bin");
         let key = blake3::hash(b"v1");
-        write_catalog_cache(&current, &key, &pack).unwrap();
+        let encoded = encode_catalog_cache(&key, &mut pack).unwrap();
+        write_catalog_cache(&current, &encoded).unwrap();
 
         assert!(current.exists());
         assert!(

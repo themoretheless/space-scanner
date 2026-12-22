@@ -1,10 +1,9 @@
 //! Guided read-only inventory for heavy caches, custom tool stores, and hidden DB bloat.
 
-use crate::scenario_common::{dev_project_roots, measure_path, user_home};
+use crate::scenario_common::{user_home, Coverage, Inventory};
 use serde::Serialize;
 use space_core::format_bytes;
 use std::collections::HashSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -38,6 +37,8 @@ pub struct HeavyEntry {
 
 #[derive(Debug, Serialize)]
 pub struct HeavyCachesReport {
+    #[serde(flatten)]
+    pub coverage: Coverage,
     pub min_size_bytes: u64,
     pub total_disk_bytes: u64,
     pub safe_cache_disk_bytes: u64,
@@ -53,6 +54,7 @@ pub fn run(min_size: u64, json: bool) -> Result<(), Box<dyn std::error::Error>> 
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
+    report.coverage.print_warnings();
 
     println!(
         "Heavy caches & hidden stores (>= {}): {} total ({} safe-cache · {} review · {} preserve-db)",
@@ -92,7 +94,7 @@ pub fn run(min_size: u64, json: bool) -> Result<(), Box<dyn std::error::Error>> 
 
 pub fn collect_report(home: &Path, min_size: u64) -> HeavyCachesReport {
     let mut seen_roots = HashSet::new();
-    let mut seen_entries = HashSet::new();
+    let mut inventory = Inventory::default();
     let mut entries = Vec::new();
 
     let mut roots: Vec<(&'static str, PathBuf, HeavyClass)> = vec![
@@ -126,17 +128,17 @@ pub fn collect_report(home: &Path, min_size: u64) -> HeavyCachesReport {
     }
 
     for (source, root, default_class) in roots {
-        if !root.is_dir() {
+        if !inventory.is_dir(&root) {
             continue;
         }
         let root_canon = root.canonicalize().unwrap_or_else(|_| root.clone());
         if !seen_roots.insert(root_canon) {
             continue;
         }
-        let Ok(read) = fs::read_dir(&root) else {
+        let Some(mut read) = inventory.read_dir(&root) else {
             continue;
         };
-        for child in read.flatten() {
+        while let Some(child) = inventory.next_entry(&root, &mut read) {
             let child_path = child.path();
             if is_never_touch_like(&child_path) {
                 continue;
@@ -147,14 +149,14 @@ pub fn collect_report(home: &Path, min_size: u64) -> HeavyCachesReport {
                 &child_path,
                 class,
                 min_size,
-                &mut seen_entries,
+                &mut inventory,
                 &mut entries,
             );
         }
     }
 
-    for dev_root in dev_project_roots(home) {
-        scan_project_hidden_dirs(&dev_root, 0, min_size, &mut seen_entries, &mut entries);
+    for dev_root in inventory.dev_project_roots(home) {
+        scan_project_hidden_dirs(&dev_root, 0, min_size, &mut inventory, &mut entries);
     }
 
     entries.sort_by(|a, b| {
@@ -184,6 +186,7 @@ pub fn collect_report(home: &Path, min_size: u64) -> HeavyCachesReport {
     }
 
     HeavyCachesReport {
+        coverage: inventory.coverage,
         min_size_bytes: min_size,
         total_disk_bytes,
         safe_cache_disk_bytes,
@@ -228,14 +231,14 @@ fn scan_project_hidden_dirs(
     dir: &Path,
     depth: usize,
     min_size: u64,
-    seen: &mut HashSet<PathBuf>,
+    inventory: &mut Inventory,
     entries: &mut Vec<HeavyEntry>,
 ) {
-    let Ok(read) = fs::read_dir(dir) else {
+    let Some(mut read) = inventory.read_dir(dir) else {
         return;
     };
-    for child in read.flatten() {
-        let Ok(ft) = child.file_type() else {
+    while let Some(child) = inventory.next_entry(dir, &mut read) {
+        let Some(ft) = inventory.file_type(&child) else {
             continue;
         };
         if !ft.is_dir() || ft.is_symlink() {
@@ -253,13 +256,13 @@ fn scan_project_hidden_dirs(
                 &path,
                 HeavyClass::Review,
                 min_size,
-                seen,
+                inventory,
                 entries,
             );
             continue;
         }
         if depth < 2 && !name_str.starts_with('.') {
-            scan_project_hidden_dirs(&path, depth + 1, min_size, seen, entries);
+            scan_project_hidden_dirs(&path, depth + 1, min_size, inventory, entries);
         }
     }
 }
@@ -269,24 +272,23 @@ fn inspect_candidate(
     path: &Path,
     default_class: HeavyClass,
     min_size: u64,
-    seen: &mut HashSet<PathBuf>,
+    inventory: &mut Inventory,
     entries: &mut Vec<HeavyEntry>,
 ) {
-    let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    if !seen.insert(canon) {
-        return;
-    }
-    let Some(stats) = measure_path(path) else {
+    let before = inventory.coverage.errors;
+    let Some(stats) = inventory.measure_path(path) else {
         return;
     };
     if stats.disk_bytes < min_size {
         return;
     }
-    let db_files = detect_db_files(path);
-    let classification = if db_files.is_empty() {
-        default_class
-    } else {
+    let db_files = detect_db_files(path, inventory);
+    let classification = if !db_files.is_empty() {
         HeavyClass::PreserveDb
+    } else if inventory.coverage.errors > before {
+        HeavyClass::Review
+    } else {
+        default_class
     };
     entries.push(HeavyEntry {
         source,
@@ -299,7 +301,7 @@ fn inspect_candidate(
     });
 }
 
-fn detect_db_files(root: &Path) -> Vec<String> {
+fn detect_db_files(root: &Path, inventory: &mut Inventory) -> Vec<String> {
     let mut found = Vec::new();
     let mut stack = vec![(root.to_path_buf(), 0usize)];
     while let Some((dir, depth)) = stack.pop() {
@@ -311,11 +313,11 @@ fn detect_db_files(root: &Path) -> Vec<String> {
             }
             continue;
         }
-        let Ok(read) = fs::read_dir(&dir) else {
+        let Some(mut read) = inventory.read_dir(&dir) else {
             continue;
         };
-        for entry in read.flatten() {
-            let Ok(ft) = entry.file_type() else {
+        while let Some(entry) = inventory.next_entry(&dir, &mut read) {
+            let Some(ft) = inventory.file_type(&entry) else {
                 continue;
             };
             if ft.is_symlink() {

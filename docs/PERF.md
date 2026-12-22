@@ -50,10 +50,10 @@ cargo bench -p space-core --features bench --bench scan -- \
 cargo run -p space-core --release --example scan_profile -- /path/to/directory
 ```
 
-Filesystem metadata IO remains a per-entry cost. Cold disks and network filesystems
-can therefore remain much slower than these warm fixtures. A macOS bulk metadata
-reader is a possible next optimization, requiring separate correctness and IO
-measurements.
+**Completed on macOS.** The scanner now uses [bulk metadata reads](../crates/space-core/src/scan/reader.rs) by default.
+The `bulk_and_read_dir_produce_identical_trees` test checks parity with the portable reader.
+See the [warm fixture comparison](#darwin-getattrlistbulk-vs-stdfsread_dir).
+Cold whole-disk and network filesystem timings remain unverified.
 
 ## Junk-rule scan optimization
 
@@ -222,7 +222,9 @@ speedup. Tests cover filter changes, empty lists, modes, limits and tree edits.
 
 ```bash
 cargo run -p space-core --release --example tree_profile
-cargo test -p space-app --release folder_files_profile -- --ignored --nocapture
+cargo test -p space-app --release --locked largest_files::tests
+# Historical command for the retired file-strip benchmark
+# cargo test -p space-app --release folder_files_profile -- --ignored --nocapture
 ```
 
 ## Catalog statistics and facets
@@ -272,7 +274,8 @@ survives scrolling, and cover report replacement and report-only safety.
 
 ```bash
 cargo test -p space-app --release junk_panel::tests
-cargo test -p space-app --release benchmark_large_junk_panel -- --ignored --nocapture
+# Historical command for the retired timing harness
+# cargo test -p space-app --release benchmark_large_junk_panel -- --ignored --nocapture
 ```
 
 ## ASCII filtering and scan result ownership
@@ -342,6 +345,8 @@ On the 65,536-file fixture, Darwin `getattrlistbulk` (`54.12 ms` median) is **2.
 
 ### Architecture & Refactoring (DAG, SOLID, DRY)
 
+The measurements below describe the v6-era implementation. [Current cache format](../crates/space-core/src/cache.rs) v8 checks a fingerprint of the serialized field order and types before decompression. It adds per-directory permission flags and keeps the original filesystem bytes alongside normalized display names. The loader also accepts v7 snapshots, which have only aggregate error counts and skipped paths.
+
 - **`crates/space-core/src/scan/` DAG split**: decomposed `scan.rs` into an acyclic submodule graph (`mod` -> `{reader, builder, rescan}` -> `dag`) verified by Kahn's topological sort in `crates/space-core/tests/dag_architecture.rs`.
 - **Lock-free LIFO work-stealing**: worker threads push discovered subdirectories onto thread-local `crossbeam_deque::Worker` LIFO queues, steal half-batches via `Injector::steal_batch_and_pop` and peer `Stealer`s, use `crossbeam_utils::Backoff` + `thread::park_timeout`, and resolve hardlink deduplication deterministically via `resolve_hardlink_dag`.
 - **Cache v6 (`crates/space-core/src/cache.rs`)**: upgraded to `CACHE_VERSION = 6` with lossless encoded OS path keys, streaming `blake3` payload checksums (`HashingWriter` / `HashingReader`) + atomic `TmpFileGuard` writes, 60-second `last_accessed_unix` touch throttling, and shared `evict_lru_keeping` / `evict_to_budget` helpers.
@@ -362,3 +367,409 @@ Measured with `cargo bench -p space-core --features bench --bench scan --offline
 | `space_scan/scan/tree_65536_read_dir` | 69,398,271.00 | 69.40 | 30 |
 | `space_scan/scan/sums_4096` | 11,895,729.00 | 11.90 | 30 |
 | `space_scan/rescan/subtree_256_of_4096` | 8,934,572.75 | 8.93 | 30 |
+
+## Container map layout (2026-12-12)
+
+Apple M4 Max, macOS, rustc 1.102.0-nightly (e25a27c33), rustc -O,
+emath 0.31.1. Times are microseconds of thread CPU per layout (median
+and p95), excluding tree access, painting and cache hits. The host was
+busy with other builds. These measurements do not predict frame latency.
+
+| Layout | Children | Before median / p95 | After median / p95 |
+| --- | ---: | ---: | ---: |
+| Squarify | 180 | 23.19 / 27.54 | 2.76 / 2.77 |
+| Squarify | 10,000 | 1274.27 / 1527.89 | 195.66 / 253.53 |
+| Strip | 180 | 2.32 / 3.50 | 2.31 / 3.41 |
+| Strip | 10,000 | 190.21 / 248.23 | 173.31 / 174.11 |
+
+The microbenchmark used a 900 × 600 rectangle at the origin, IDs
+0..n and weights (371 × id) % 997 + 1. The baseline called the layout
+functions from e2598e3 with prepared ID and weight slices. The new version
+zipped the slices into a fresh vector inside the timed loop and called
+layout with a budget of 180. Both returned vectors went through black_box.
+Each batch ran floor(90000 / n) calls measured with CLOCK_THREAD_CPUTIME_ID.
+Discard the first four batches and sort the next 31 (indices 15 and 29).
+Strip results overlap across runs. Squarify also corrects area proportions,
+so its old coordinates are unsuitable as a reference. Run
+`cargo test -p space-app --locked views::treemap` for area, overlap,
+stable ordering and partial-row checks.
+
+## Rule loading and tree queries (2026-12-12)
+
+The keyword index maps the first word of each phrase, including simple
+plurals, to possible tags. The matcher borrows words from one ASCII-lowercased
+buffer per rule. The v4 encoder borrows the parsed pack before publication.
+The encoder moves inferred tag vectors aside, restores them even on an encoding
+error, and reserves the exact byte count for one output buffer. Publication
+still checks source fingerprints and uses an atomic rename. The cache key
+includes the parser and enrichment sources, so this update rebuilds older
+caches once.
+
+Duplicate detection borrows names and starts a member list on the second
+occurrence. Extension queries borrow suffixes and preserve ASCII-only folding.
+File, folder and search rankings share one iterative walk. Visits include
+the starting node for largest files and start with its children for the other
+queries. Discovery rank preserves stable ties. These three rankings retain
+at most `max(8192, 2 * limit)` candidates at a time. If the limit covers the
+visit budget or the whole tree, a stable sort of IDs avoids storing ranks.
+
+### Matched release measurements
+
+Apple M4 Max, arm64 macOS, four Rayon workers for the catalog, Cargo release
+with thin LTO and one codegen unit. Five before/after process pairs alternated
+order against the sources at `e2598e3`. Process CPU sums thread time. Wall
+time varied with system load. The table gives observations per version after
+one warmup for tree queries and tag inference. Fresh catalog creation and
+disk-cache reads each started a new process. The filesystem cache stayed
+warm. With five observations the nearest-rank p95 is the maximum.
+
+| Workload | n | CPU p50 before → after (ms) | CPU p95 before → after (ms) | CPU p50 change | Wall p50 before → after (ms) |
+|---|---:|---:|---:|---:|---:|
+| Full catalog, create application cache | 5 | 29 753 → 34 787 | 35 001 → 37 968 | +16.9% | 68 701 → 58 955 |
+| Full catalog, persisted cache in a new process | 5 | 2 437 → 2 308 | 3 422 → 3 134 | −5.3% | 12 767 → 14 278 |
+| Infer tags for 58,916 loaded rules | 25 | 334.2 → 126.6 | 430.4 → 161.1 | −62.1% | 2 826 → 1 111 |
+| Encode and atomically write 58,916 rules | 25 | 124.3 → 63.58 | 175.5 → 80.28 | −48.8% | 649.3 → 499.8 |
+| Duplicate groups, 100k visits | 25 | 33.97 → 22.49 | 45.10 → 28.99 | −33.8% | 253.0 → 204.1 |
+| Extension totals, 150k visit budget | 25 | 33.81 → 20.55 | 39.02 → 24.64 | −39.2% | 266.4 → 181.2 |
+| Five tree queries together | 25 | 72.73 → 40.53 | 84.32 → 55.39 | −44.3% | 589.8 → 429.0 |
+| Top 50 with no search filter | 25 | 52.55 → 2.945 | 77.53 → 5.625 | −94.4% | 555.0 → 5.817 |
+| Top 50 matching `iTeM` | 25 | 59.60 → 22.39 | 76.26 → 25.73 | −62.4% | 508.9 → 205.0 |
+| Top 50 matching JPG, LOG or PNG | 25 | 35.35 → 14.87 | 40.73 → 19.89 | −57.9% | 291.5 → 178.1 |
+| Five queries on a 13,034-node build snapshot | 35 | 2.553 → 1.941 | 3.391 → 3.413 | −24.0% | 2.566 → 1.942 |
+
+First-load CPU time fell in two of five pairs and elapsed time fell in three.
+High system load and overlapping CPU quartiles make the end-to-end time
+inconclusive. On-disk reloads also showed mixed time results.
+Peak process RSS fell in all five first-load pairs, with medians of
+**6 275 → 4 062 MiB**.
+All 1,539,637 rules (2,003 YAML files) hashed identically across versions after
+loading and reloading. With one fixed source key, `cmp` verified all 941,042,417
+bytes of the full v4 cache. The regular release `load_profile` produced an
+identical checksum and payload after the 32-byte key. A second run and
+`space --threads 4 rules status` reused that file without rewriting it.
+The shared reload in the same process returned the same `Arc`.
+Across 24 writes of the 58,916-rule sample, peak RSS dropped
+from 265.14 to 194.16 MiB. A trial that grew the buffer during serialization
+reached 968.69 MiB and was discarded.
+
+In a separate diagnostic, four additional release pairs sampled
+`proc_pid_rusage` at the boundaries of each phase. The full first load retired fewer
+instructions in all four pairs. The median fell from 447.1 to 348.5 billion
+(−22.0%). Parsing and enrichment accounted for most of this reduction.
+Encoding and publishing used 31.9 → 11.3 billion instructions. The median CPU
+time in these instrumented runs was 31.55 → 25.72 s. The main series above
+excludes these four pairs. The smaller catalog sample included every file in
+`categories` and `platforms` plus every 32nd sorted generated YAML file,
+starting with the first.
+
+The generated tree has 120,000 files in 234 directories, mixed-case and Unicode
+names, and repeating keys for 10% of file positions. The combined query calls
+use a limit of 50, 8,000 visits each for files and folders, 100,000 for old files
+and duplicates, and 150,000 for types. Timing excludes tree creation, disk scans,
+UI row copying and painting. An independent counting allocator observed
+**189 232 → 824** allocation or reallocation calls for duplicate groups
+and **112 531 → 18** for types.
+The unbounded search returned the same ordered IDs with the same allocation
+counts. An absent literal initially took 13.3% more median CPU on the generated
+tree and 39.9% more on the snapshot. In 12 dedicated pairs per tree, the
+changes were −2.9% and +3.0%, with overlapping quartiles. These results apply
+to in-memory queries and warm filesystem reads.
+
+### Local checks
+
+`tree_profile` includes a flat 120,000-file smoke fixture and reports elapsed
+microseconds. The paired results above used the hierarchical fixture and a
+frozen `json-full` export. For a fresh catalog run, use a temporary home for the
+built example and run it twice with the same home.
+
+```sh
+cargo test --locked -p space-core --lib tree::tests
+cargo test --locked -p space-clean --release --lib -- rules::tests tags::tests
+cargo run --locked -p space-core --release --example tree_profile
+cargo build --locked -p space-clean --release --example load_profile
+profile_home="$(mktemp -d)"
+HOME="$profile_home" SPACE_RULES_DIR="$PWD/rules" RAYON_NUM_THREADS=4 target/release/examples/load_profile
+HOME="$profile_home" SPACE_RULES_DIR="$PWD/rules" RAYON_NUM_THREADS=4 target/release/examples/load_profile
+```
+
+## Persisted catalog load: borrowed decode and parallel phases (2026-12-15)
+
+Every CLI command that reads the junk catalog paid roughly three seconds of
+persisted-load time on the full 1,539,637-rule catalog: the 941 MB v4 cache was
+decoded sequentially, materialising every rule string, then hashed in one
+thread, then indexed in one thread. Three changes move that work off the
+serial path without changing the on-disk format:
+
+1. **Borrowed cache view + parallel materialisation.** `BorrowedCatalog` /
+   `BorrowedRule` borrow all strings from the payload slice with
+   `#[serde(borrow)]`, so the sequential pass allocates only per-rule pointer
+   vectors. `BorrowedCatalog::into_pack` then turns the borrowed rows into owned
+   `Rule`s with Rayon. The v4 bytes are consumed exactly as before; the cache
+   key still includes `rules.rs`, so the first run after the update rebuilds
+   the cache once.
+2. **Parallel payload digest.** The BLAKE3 checksum of the nearly 1 GB payload
+   uses `Hasher::update_rayon` (the workspace `blake3` dependency enables its
+   `rayon` feature; `Cargo.lock` gains only the `rayon-core` edge). Small
+   digests stay serial inside BLAKE3.
+3. **Chunk-parallel `RuleIndex::build`.** Rules are tallied in ordered chunks
+   with borrowed keys (about 17.8 M tag occurrences); the per-chunk maps are
+   merged afterwards, and the host index keeps its original order.
+
+Before/after phase timings for one persisted cache hit (same 941 MB cache,
+warm page cache, release build, local macOS; a phase-timing build was used for
+both rows, then removed). The machine was busy with other builds all session
+(load average 115–217); wall times are noisy, so CPU time is listed where it
+was instrumented. CPU columns are process CPU summed over threads, not wall.
+
+| Phase | Before wall (ms) | After wall (ms) | After CPU (ms) |
+| --- | ---: | ---: | ---: |
+| read payload | 99 | 105 | 105 |
+| BLAKE3 digest | 733 | 115–155 | 550–565 |
+| bincode decode | 1,852 | 430–548 | 385–422 |
+| materialise `Rule`s | 100 | 319–403 | 1,502–1,549 |
+| cache total | 2,784 | 1,012–1,154 | 2,543–2,642 |
+| `RuleIndex::build` (≈ initial − cache − stamps) | ≈ 450 | 77–178 | 299–407 |
+| `load_many_shared` initial | 3,296 | 1,190–1,407 | — |
+
+The sequential decode drops about 4×; the materialisation, digest and index
+work now run across threads. Total CPU is roughly unchanged (decoding freed
+from serial string allocation, materialisation pays for the same
+allocations); the wall-time win is the serial→parallel shift. A clean build
+without instrumentation measured `initial_ms` 1,478 on its best warm run
+(other runs hit load spikes).
+
+End-to-end CLI medians on the same catalog (`space <command>`, warm cache,
+4 runs after the change vs 5 before, load average 115–217):
+
+| Command | Before wall (ms) | After wall (ms) | After CPU (ms) |
+| --- | ---: | ---: | ---: |
+| `rules status` | 2,572 | 3,431 (min 3,214) | 2,871 |
+| `categories` | 7,358 | 2,547 (min 2,457) | 2,868 |
+| `tags` | 4,555 | 3,072 (min 2,215) | 3,085 |
+| `kinds` | 4,631 | 1,462 (min 1,148) | 2,976 |
+
+The CLI wall spread is dominated by machine load; earlier baseline
+`/usr/bin/time -p` runs for `rules status` measured 2.0–2.1 s user + 0.6 s sys,
+and the after runs measure 2.8–2.9 s total CPU, so CPU cost is comparable and
+the win is wall-clock parallelism. Peak RSS stays at about 3.9 GiB for these
+commands: borrowed views, the 941 MB payload and the owned pack are alive
+together during materialisation. Sharing tag strings (about 17.8 M `tags`
+entries and 15.9 M `inferred_tags` entries, a few hundred distinct names) would
+cut both materialisation CPU and peak memory; that requires changing rule tag
+ownership and is left as a separate change.
+
+```bash
+cargo run --locked -p space-clean --release --example load_profile
+cargo test --locked -p space-clean --release --lib -- rules::tests tags::tests
+# Compare per-command time and CPU:
+/usr/bin/time -p ./target/release/space rules status
+```
+
+## Matched release fixtures (2026-12-22)
+
+Apple M4 Max, 128 GiB, macOS 27.3 (26C60). The baseline includes the
+pre-existing local changes on e2598e3. The first candidate includes the
+release acceptance fixes. Both used the same locked release profile and
+shipped rules. Each cell is a median of eight observations with the range
+in parentheses. Order alternated by pair. A loss means the candidate's
+measurement was higher than its paired baseline.
+
+Each pair used separate mounts of the same local APFS image with fresh
+writable shadows. The first run measured a newly mounted filesystem and
+the second ran immediately on the same mount. The host page cache was
+not flushed. This tests cold filesystem metadata and warm reuse on the
+fixture. It cannot establish cold physical disk, network or cloud speed.
+Host load was high (one-minute average 90–178).
+
+| Measurement | Phase | Baseline | First candidate | Losses / 8 |
+|---|---|---:|---:|---:|
+| Scan ms | Remount | 971.18 (936–1000) | 961.42 (949–984) | 4 |
+| Scan ms | Warm | 72.05 (67–76) | 71.76 (70–74) | 3 |
+| Scan RSS MiB | Remount | 5.688 (5.67–5.70) | 5.625 (5.59–5.64) | 0 |
+| Scan RSS MiB | Warm | 5.711 (5.69–5.78) | 5.656 (5.58–5.67) | 0 |
+| Quick Clean first ms | Remount | 154.98 (137–250) | 155.69 (138–263) | 5 |
+| Quick Clean first ms | Warm | 166.06 (153–175) | 177.13 (155–184) | 5 |
+| Quick Clean both ms | Remount | 368.86 (353–384) | 379.42 (339–429) | 5 |
+| Quick Clean both ms | Warm | 326.02 (315–336) | 340.11 (327–353) | 7 |
+| App RSS MiB | Remount | 178.57 (176–182) | 179.99 (177–181) | 7 |
+| App RSS MiB | Warm | 141.08 (140–144) | 142.82 (141–144) | 6 |
+
+Scan timing includes process launch, traversal, index writes and exit.
+Peak process RSS comes from wait4. Each untimed full export produced the
+same canonical tree digest after sorting siblings and removing numeric
+IDs. All 32 runs had 32,992 file paths, 689 nodes, 64 hardlinks deduplicated,
+1,286,864,896 apparent bytes, 213,385,216 allocated bytes and zero errors.
+
+An identical local probe in both GUI binaries measured main entry to the
+first completed egui update containing either result, then both. This
+excludes compositor presentation. All 32 launches used the same test home
+and returned 512 findings (2,097,152 bytes) and eight Downloads entries
+(9,830,400 bytes). Scan RSS was slightly lower. Scan timing was mixed.
+Quick Clean was slower in most pairs, particularly on warm starts. These
+results do not support a speedup claim.
+
+## Final working tree (2026-12-22)
+
+**Quick Clean delivered both lists earlier in 31 of 32 pairs across two series.**
+The first series had 16 wins in 16 pairs. In the
+[repeat after the platform checks](#replication-after-platform-checks) it was 15 of 16. The time to
+the first list varied in both directions. The CLI used more memory in every
+pair and took longer in 20 of 32 pairs.
+
+The first series compares the original working tree and the completed feature set.
+Both used the same locked nightly release profile (Rust 1.102.0-nightly,
+`e25a27c33`) on the M4 Max above. Each block alternated build order and used
+a separate shadow of the same APFS image per application and build. The
+GUI probes requested an inactive, background window. No compilation ran
+alongside the measurements. One-minute host load ranged from 414 to 507,
+so timing is specific to this busy host. No observation was trimmed.
+
+Each cell shows the median and range for eight launches. Paired change is
+the median of the eight candidate-minus-baseline differences in the units
+of that row. Losses count pairs with a higher value. “First list” means
+the first completed egui update with data from either worker. “Both lists”
+requires results from both workers. These timings end before compositor
+presentation. They come from temporary instrumented builds. The distributed
+application contains no timing hook.
+
+| Metric | Phase | Baseline | Candidate | Paired change | Losses / 8 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Scan ms | Remount | 966.19 (905.48–1032.90) | 978.23 (944.47–1539.86) | +34.50 | 5 |
+| Scan ms | Warm | 82.92 (72.24–87.40) | 86.19 (79.84–117.61) | +5.90 | 6 |
+| Scan RSS MiB | Remount | 5.688 (5.547–5.734) | 8.953 (8.906–9.031) | +3.258 | 8 |
+| Scan RSS MiB | Warm | 5.688 (5.641–5.750) | 8.984 (8.906–9.047) | +3.289 | 8 |
+| First list ms | Remount | 304.16 (208.46–405.84) | 226.12 (211.60–258.49) | -77.09 | 2 |
+| First list ms | Warm | 288.24 (273.63–399.50) | 302.45 (287.96–497.98) | +16.52 | 6 |
+| Both lists ms | Remount | 583.30 (489.30–828.70) | 404.43 (359.34–449.51) | -180.62 | 0 |
+| Both lists ms | Warm | 494.41 (473.80–539.37) | 325.13 (287.96–499.44) | -161.71 | 0 |
+| App RSS MiB | Remount | 183.649 (176.297–189.375) | 177.016 (173.250–181.297) | -5.773 | 1 |
+| App RSS MiB | Warm | 147.476 (143.891–149.406) | 145.891 (144.047–147.547) | -1.649 | 1 |
+
+All 32 CLI exports matched the original tree digest
+`f6a182483c00c2498747d85f4afbe2c0950bcb87e57b87202696f13bac118fbc`.
+This compares nested names, both sizes, file counts, directory and synthetic
+flags, modification times and sorted children. IDs and newly introduced
+metadata are outside this comparison. All 32 GUI runs scanned 1,964 rules
+and returned the same counts and bytes as the first candidate. The timed GUI
+probe checks totals only. The repeat includes a separate per-file check.
+
+### Why startup changed
+
+In the intermediate feature build the two read-only jobs waited for the
+renderer. Before changing it, a second series on the same fixtures
+(one-minute load 332–442) showed a warm regression and an outlier of
+4,140 ms to first results. It is included in the range below.
+
+| Metric | Phase | Baseline | Candidate | Paired change | Losses / 8 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Scan ms | Remount | 971.03 (928.71–1304.72) | 980.95 (939.08–1195.45) | +7.41 | 6 |
+| Scan ms | Warm | 85.01 (77.86–128.22) | 91.48 (85.36–105.84) | +5.12 | 6 |
+| Scan RSS MiB | Remount | 5.664 (5.578–5.750) | 8.961 (8.906–9.031) | +3.273 | 8 |
+| Scan RSS MiB | Warm | 5.696 (5.656–5.766) | 9.016 (8.922–9.031) | +3.305 | 8 |
+| First list ms | Remount | 246.04 (193.33–699.55) | 257.14 (204.99–4140.25) | -4.77 | 4 |
+| First list ms | Warm | 271.33 (208.15–357.66) | 326.17 (249.48–741.56) | +55.12 | 7 |
+| Both lists ms | Remount | 612.48 (506.22–917.99) | 579.43 (511.27–7618.91) | +6.45 | 5 |
+| Both lists ms | Warm | 473.29 (436.95–1235.73) | 538.39 (456.40–801.82) | +27.34 | 7 |
+| App RSS MiB | Remount | 182.007 (177.703–184.422) | 183.047 (181.359–187.375) | +2.219 | 6 |
+| App RSS MiB | Warm | 145.117 (143.703–146.359) | 146.539 (144.172–147.328) | +1.055 | 7 |
+
+A separate 32-launch comparison held the feature set constant and moved
+the two jobs ahead of graphics initialization. Baseline here means the
+previous start order, candidate means the overlapped start. Both variants
+logged the same stage markers. Host load was 410–436. First results
+improved in 12 of 16 pairs. Both lists improved in every pair.
+
+| Metric | Phase | Baseline | Candidate | Paired change | Losses / 8 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Renderer ms | Remount | 248.60 (169.22–372.08) | 210.63 (187.70–331.63) | -41.47 | 3 |
+| Renderer ms | Warm | 281.36 (189.08–317.07) | 265.63 (207.68–381.68) | +2.86 | 4 |
+| Downloads start ms | Remount | 253.44 (170.17–374.29) | 2.13 (1.01–6.15) | -252.05 | 0 |
+| Downloads start ms | Warm | 282.69 (189.91–318.00) | 2.93 (1.82–4.60) | -278.33 | 0 |
+| Downloads end ms | Remount | 312.27 (219.12–435.15) | 45.72 (38.16–63.45) | -272.54 | 0 |
+| Downloads end ms | Warm | 319.70 (230.82–354.27) | 38.87 (31.91–56.06) | -271.43 | 0 |
+| Rules start ms | Remount | 253.44 (170.12–374.03) | 2.13 (1.01–6.18) | -252.14 | 0 |
+| Rules start ms | Warm | 282.65 (189.89–317.99) | 2.92 (1.76–4.59) | -278.29 | 0 |
+| Rules end ms | Remount | 691.28 (497.52–1198.45) | 400.33 (350.17–545.53) | -298.70 | 0 |
+| Rules end ms | Warm | 569.94 (461.77–637.38) | 259.97 (233.50–310.42) | -309.97 | 0 |
+| First list ms | Remount | 387.04 (235.07–633.79) | 259.62 (228.58–396.16) | -124.89 | 1 |
+| First list ms | Warm | 345.08 (233.11–465.99) | 308.11 (253.43–441.43) | -13.14 | 3 |
+| Both lists ms | Remount | 720.21 (499.83–1206.26) | 448.50 (389.05–728.65) | -299.46 | 0 |
+| Both lists ms | Warm | 573.44 (464.37–642.94) | 316.39 (260.04–441.43) | -213.21 | 0 |
+| App RSS MiB | Remount | 183.078 (179.672–188.203) | 176.203 (170.484–179.453) | -7.492 | 0 |
+| App RSS MiB | Warm | 146.632 (144.922–149.500) | 146.250 (143.266–147.688) | -1.984 | 1 |
+
+The [startup code](../crates/space-app/src/app.rs) now starts Quick Clean
+before the renderer on normal launches. An explicit folder or link skips
+both jobs. Closing the app during startup cancels the work. Native UI,
+volume refresh and the index worker still attach to a live context.
+
+### CLI memory investigation
+
+The new [thermal pacing](../crates/space-core/src/scan/thermal.rs) reads
+`NSProcessInfo` from Foundation. A temporary binary that kept Foundation
+linked and disabled the read used 5.875 MiB on `--version` and 7.953 MiB
+on a one-file scan. A diagnostic build without Foundation used 3.250 and
+5.312 MiB respectively. These controls isolate much of the additional
+memory. Neither control implements the required temperature response.
+
+Two alternatives kept thermal monitoring. A rotating four-build comparison
+used one warm mount, one priming run per build and ten timed scans per build.
+All 40 timed exports matched the original digest.
+
+| Thermal sampling | Scan median ms | Peak RSS median MiB | Time losses / 10 | RSS losses / 10 |
+| --- | ---: | ---: | ---: | ---: |
+| Direct Foundation, retained | 117.95 | 9.000 | reference | reference |
+| Deferred load | 122.28 | 12.375 | 5 | 10 |
+| Shared sample | 119.83 | 8.985 | 6 | 3 |
+| Original working tree | 120.78 | 5.711 | 5 | 0 |
+
+Deferred loading moved the cost into the scan and increased RSS. Sharing
+one sample changed the paired median RSS by only −0.008 MiB and the
+paired time by +3.27 ms. Both experiments were discarded. The additional
+CLI memory and the warm first-result delay remain visible in the primary
+comparison.
+
+### Replication after platform checks
+
+The final source includes the Linux and Windows shortcut labels and
+platform-specific menu fixes. The 64-launch repeat used the same baseline,
+probe points, release profile and APFS image. Source comparisons against
+the original and final trees found only the temporary probes in `main.rs`
+and `app.rs`. One-minute host load ranged from 340.8 to 703.4. Remounting
+preserves the host page cache. This measures neither a cold disk nor time
+to a presented frame.
+
+| Metric | Phase | Baseline | Candidate | Paired change | Losses / 8 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Scan ms | Remount | 1045.39 (952.98–1649.07) | 1037.76 (1000.28–1281.60) | +3.20 | 4 |
+| Scan ms | Warm | 85.03 (76.01–135.05) | 92.14 (86.98–109.18) | +8.96 | 5 |
+| Scan RSS MiB | Remount | 5.625 (5.578–5.719) | 8.984 (8.922–9.047) | +3.359 | 8 |
+| Scan RSS MiB | Warm | 5.734 (5.641–5.766) | 8.961 (8.906–9.000) | +3.234 | 8 |
+| First list ms | Remount | 235.98 (212.69–293.29) | 238.93 (219.80–334.71) | +20.97 | 6 |
+| First list ms | Warm | 302.23 (276.80–439.29) | 286.68 (252.39–434.71) | -16.77 | 2 |
+| Both lists ms | Remount | 612.46 (555.27–945.06) | 426.82 (374.90–729.52) | -184.11 | 1 |
+| Both lists ms | Warm | 538.93 (504.14–616.19) | 325.48 (278.72–480.48) | -206.33 | 0 |
+| App RSS MiB | Remount | 181.633 (174.953–186.969) | 176.469 (173.328–181.500) | -3.445 | 2 |
+| App RSS MiB | Warm | 144.414 (142.812–145.688) | 143.484 (141.188–145.359) | -1.195 | 1 |
+
+Both lists were ready sooner in seven of eight remount pairs and all
+eight warm pairs. The median paired changes were −184.11 and −206.33 ms.
+For the first list, the direction reversed in both phases compared with
+the first series. There is no consistent first-result speedup. All 32 CLI
+trees matched the digest above. Warm scans took longer in five of eight
+pairs and the CLI used roughly 3.3 MiB more memory in both phases.
+
+In four additional untimed runs, each build produced identical ordered
+results after remount and on a warm mount. The comparison included all
+512 findings, their rules, risk, sizes, modification times and selection.
+All 512 were checked. All eight installer downloads were unchecked.
+The combined basket held exactly those 512 paths and 2,097,152 bytes.
+For downloads the check uses the file modification time because relative
+age changes between runs. Replacing the fixture root with `$PROFILE` gave
+the same SHA-256 for all four JSON payloads,
+`b0984ad7b68a47e21e59c9b93fad99d7299d414d4da1d5ee90e9b6725d9a2851`.
+
+For the uninstrumented nightly builds, the CLI grew from 5,633,072 to
+6,033,536 bytes and the GUI from 14,928,288 to 16,422,272 bytes.
+The stable arm64 executable inside the local disk image is 16,474,800
+bytes. The package uses a separate stable toolchain.

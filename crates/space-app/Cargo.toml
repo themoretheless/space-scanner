@@ -10,20 +10,39 @@ name = "space-scanner"
 path = "src/main.rs"
 
 [dependencies]
+indexmap = "2"
+blake3 = { workspace = true }
+ab_glyph = "0.2"
+url = "2"
 space-core = { workspace = true }
 space-clean = { workspace = true }
 eframe = { workspace = true }
 egui = { workspace = true }
 rfd = { workspace = true }
 crossbeam-channel = { workspace = true }
-sysinfo = { workspace = true }
+sysinfo = { workspace = true, features = ["linux-netdevs"] }
 directories = { workspace = true }
 serde = { workspace = true }
+semver = "1"
 serde_json = { workspace = true }
 regex-automata = { workspace = true }
 png = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+tempfile = { workspace = true }
+libc = { workspace = true }
+notify = { version = "8.2", default-features = false, features = ["macos_fsevent"] }
+objc2-service-management = { version = "0.3.2", default-features = false, features = ["std","SMAppService","objc2","objc2-foundation"] }
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSArray", "NSGeometry", "NSObject", "NSString", "NSURL"] }
-objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSResponder", "NSSharingService", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3", features = ["NSUserActivity", "NSSet", "NSDictionary", "NSData", "NSError", "NSArray", "NSGeometry", "NSObject", "NSString", "NSURL", "NSAppleEventManager", "NSAppleEventDescriptor", "objc2-core-services"] }
+objc2-app-kit = { version = "0.3", features = [
+    "NSApplication", "NSResponder", "NSSharingService", "NSWorkspace", "NSView",
+    "NSWindow", "NSScreen", "NSMenu", "NSMenuItem", "NSPasteboard", "NSPasteboardItem", "NSStatusBar", "NSStatusItem",
+    "NSButton", "NSControl", "NSStatusBarButton", "NSImage", "NSTouchBar", "NSTouchBarItem", "NSCustomTouchBarItem",
+] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_WindowsProgramming"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }

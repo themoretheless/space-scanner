@@ -1,9 +1,8 @@
 //! Guided read-only inventory for VM, container, and simulator disk stores.
 
-use crate::scenario_common::{measure_path, user_home};
+use crate::scenario_common::{user_home, Coverage, Inventory};
 use serde::Serialize;
 use space_core::format_bytes;
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Serialize)]
@@ -20,6 +19,8 @@ pub struct VmEntry {
 
 #[derive(Debug, Serialize)]
 pub struct VmDisksReport {
+    #[serde(flatten)]
+    pub coverage: Coverage,
     pub total_disk_bytes: u64,
     pub total_apparent_bytes: u64,
     pub entries: Vec<VmEntry>,
@@ -126,6 +127,7 @@ pub fn run(json: bool) -> Result<(), Box<dyn std::error::Error>> {
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
+    report.coverage.print_warnings();
 
     println!(
         "VM, container & simulator disks: {} on-disk ({} apparent)",
@@ -164,16 +166,12 @@ pub fn run(json: bool) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 pub fn collect_report(home: &Path) -> VmDisksReport {
-    let mut seen = HashSet::new();
+    let mut inventory = Inventory::default();
     let mut entries = Vec::new();
 
     for spec in VM_SPECS {
         let path = home.join(spec.rel);
-        let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
-        if !seen.insert(canon) {
-            continue;
-        }
-        let Some(stats) = measure_path(&path) else {
+        let Some(stats) = inventory.measure_path(&path) else {
             continue;
         };
         if stats.disk_bytes == 0 && stats.apparent_bytes == 0 {
@@ -206,6 +204,7 @@ pub fn collect_report(home: &Path) -> VmDisksReport {
         .fold(0u64, |sum, e| sum.saturating_add(e.apparent_bytes));
 
     VmDisksReport {
+        coverage: inventory.coverage,
         total_disk_bytes,
         total_apparent_bytes,
         entries,

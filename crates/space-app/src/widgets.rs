@@ -8,6 +8,29 @@ use crate::theme::metrics::{CONTROL_H, RADIUS_CONTROL, S3, S4};
 use crate::theme::type_scale;
 use crate::theme::{ACCENT, ACCENT_INK, BORDER, DANGER, MUTED, PANEL_2, TEXT};
 
+/// A navigation highlight is independent of the checkboxes that authorize
+/// review. Owners clear it on replacement or reindexing of the underlying rows.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RowJump {
+    pub target: Option<usize>,
+    pub pending: bool,
+}
+impl RowJump {
+    pub fn to(index: usize) -> Self {
+        Self {
+            target: Some(index),
+            pending: true,
+        }
+    }
+    pub fn show(&mut self, ui: &Ui, rect: egui::Rect) {
+        if self.pending {
+            ui.scroll_to_rect(rect, Some(egui::Align::Center));
+            self.pending = false;
+        }
+        crate::theme::paint_focus_ring(ui.painter(), rect.shrink(1.));
+    }
+}
+
 /// Width of `text` in `font`, for fitting breadcrumbs and labels without wrapping.
 pub fn text_width(ui: &Ui, text: &str, font: egui::FontId) -> f32 {
     ui.fonts(|f| {
@@ -21,7 +44,7 @@ pub fn text_width(ui: &Ui, text: &str, font: egui::FontId) -> f32 {
 pub fn caption(text: impl Into<String>) -> RichText {
     let text: String = text.into();
     RichText::new(t(&text).to_owned())
-        .size(type_scale::CAPTION)
+        .size(type_scale::caption())
         .color(MUTED())
 }
 
@@ -75,11 +98,11 @@ pub fn block(ui: &Ui, button: egui::Button<'static>) -> egui::Button<'static> {
 pub fn chip(ui: &mut Ui, on: bool, label: &str) -> egui::Response {
     let text = t(label);
     let resp = ui.add(
-        egui::Button::new(RichText::new(text).size(type_scale::CAPTION).color(if on {
-            crate::theme::BG()
-        } else {
-            MUTED()
-        }))
+        egui::Button::new(
+            RichText::new(text)
+                .size(type_scale::caption())
+                .color(if on { crate::theme::BG() } else { MUTED() }),
+        )
         .fill(if on { TEXT() } else { Color32::TRANSPARENT })
         .stroke(if on {
             egui::Stroke::NONE
@@ -136,7 +159,7 @@ pub fn badge(ui: &mut Ui, text: &str, color: Color32, hint: &str) {
         .show(ui, |ui| {
             ui.label(
                 RichText::new(t(text))
-                    .size(type_scale::CAPTION)
+                    .size(type_scale::caption())
                     .color(color),
             );
         })
@@ -154,7 +177,7 @@ pub fn stat(ui: &mut Ui, value: &str, caption_text: &str) {
             ui.set_width(ui.available_width());
             // `ui.columns` justifies its cells; a plain vertical layout keeps wrapped text left-aligned.
             ui.vertical(|ui| {
-                ui.label(RichText::new(value).size(type_scale::TITLE).strong());
+                ui.label(RichText::new(value).size(type_scale::title()).strong());
                 ui.label(caption(caption_text));
             });
         });
@@ -195,7 +218,7 @@ pub fn divider(ui: &mut Ui) {
 pub fn empty_state(ui: &mut Ui, title: &str, body: &str) {
     ui.add_space(S4 * 2.0);
     ui.vertical_centered(|ui| {
-        ui.label(RichText::new(t(title)).size(type_scale::LEAD).strong());
+        ui.label(RichText::new(t(title)).size(type_scale::lead()).strong());
         ui.add_space(S1_5);
         ui.label(caption(body));
     });
@@ -218,18 +241,25 @@ pub fn path_size_row(
     height: f32,
     reserve_right: f32,
 ) -> egui::Rect {
-    let (rect, _) =
+    let (rect, response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Label,
+            true,
+            format!("{path} · {size_text}"),
+        )
+    });
     let painter = ui.painter();
     let size = painter.layout_no_wrap(
         size_text.to_owned(),
-        egui::FontId::monospace(type_scale::MONO),
+        egui::FontId::monospace(type_scale::mono()),
         MUTED(),
     );
     let size_x = rect.right() - reserve_right - size.size().x;
     let mut job = egui::text::LayoutJob::simple_singleline(
         path.to_owned(),
-        egui::FontId::monospace(type_scale::MONO),
+        egui::FontId::monospace(type_scale::mono()),
         TEXT(),
     );
     job.wrap = egui::text::TextWrapping::truncate_at_width((size_x - rect.left() - S3).max(40.0));
@@ -282,13 +312,15 @@ pub fn paint_checkbox(
             );
         }
         CheckVisual::CoveredByParent => {
-            painter.rect_filled(rect, 4.0, ACCENT().gamma_multiply(0.38));
-            crate::icons::paint(
-                painter,
-                crate::icons::Icon::Check,
-                rect.shrink(2.5),
-                ACCENT_INK(),
+            // An outlined check is inherited from an ancestor. A direct
+            // selection uses a filled box. The distinction survives grayscale.
+            painter.rect_stroke(
+                rect,
+                4.0,
+                egui::Stroke::new(1.5_f32, TEXT()),
+                egui::StrokeKind::Inside,
             );
+            crate::icons::paint(painter, crate::icons::Icon::Check, rect.shrink(2.5), TEXT());
         }
         CheckVisual::Partial => {
             let stroke_color = if hovered { TEXT() } else { MUTED() };
@@ -312,12 +344,161 @@ pub fn paint_checkbox(
     }
 }
 
+#[test]
+fn checkbox_states_are_distinct_without_hue() {
+    use CheckVisual::*;
+    let _guard = crate::app::UI_GLOBALS_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let ctx = egui::Context::default();
+    let mut outlines = std::collections::HashSet::new();
+    for state in [Unchecked, Checked, CoveredByParent, Partial] {
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            paint_checkbox(
+                &ctx.debug_painter(),
+                egui::Rect::from_min_size(egui::pos2(20., 20.), egui::vec2(16., 16.)),
+                state,
+                false,
+            );
+        });
+        let signature = out
+            .shapes
+            .iter()
+            .map(|s| match &s.shape {
+                egui::Shape::Rect(r) => (0, r.stroke.width > 0., r.rect.width() as u32),
+                egui::Shape::LineSegment { .. } => (1, false, 0),
+                _ => (2, false, 0),
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            outlines.insert(signature),
+            "{state:?} shares the same shapes"
+        );
+    }
+}
+
+/// Construct a native open request without treating the path as shell syntax.
+pub fn open_target(
+    path: &std::path::Path,
+    directory: bool,
+) -> std::io::Result<std::process::Command> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    #[cfg(unix)]
+    let executable = {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    };
+    #[cfg(not(unix))]
+    let executable = false;
+    let launcher = matches!(
+        ext.trim_end_matches([' ', '.']),
+        "app"
+            | "command"
+            | "exe"
+            | "com"
+            | "bat"
+            | "cmd"
+            | "msi"
+            | "ps1"
+            | "vbs"
+            | "js"
+            | "jar"
+            | "sh"
+            | "desktop"
+            | "url"
+            | "lnk"
+            | "scpt"
+            | "workflow"
+            | "webloc"
+            | "pkg"
+            | "scr"
+            | "pif"
+            | "hta"
+            | "reg"
+            | "cpl"
+    );
+    if metadata.is_symlink()
+        || launcher
+        || if directory {
+            !metadata.is_dir()
+        } else {
+            !metadata.is_file() || executable
+        }
+    {
+        return Err(std::io::Error::other(
+            t("Only regular documents and folders can be opened.").to_owned(),
+        ));
+    }
+    open_command(path)
+}
+
+#[test]
+fn default_opener_checks_kind_and_rejects_launchers() {
+    let dir = std::env::temp_dir().join(format!("space-open-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let document = dir.join("x $a.txt");
+    std::fs::write(&document, b"sample").unwrap();
+    assert_eq!(
+        open_target(&document, false)
+            .unwrap()
+            .get_args()
+            .collect::<Vec<_>>(),
+        [document.as_os_str()]
+    );
+    assert!(open_target(&document, true).is_err());
+    assert!(open_target(&dir, true).is_ok());
+    assert!(open_target(&dir, false).is_err());
+    let script = dir.join("file.CMD");
+    std::fs::write(&script, b"").unwrap();
+    assert!(open_target(&script, false).is_err());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let alias = dir.join("alias.txt");
+        symlink(&document, &alias).unwrap();
+        assert!(open_target(&alias, false).is_err());
+        std::fs::set_permissions(&document, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(open_target(&document, false).is_err());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn open_command(path: &std::path::Path) -> std::io::Result<std::process::Command> {
+    let path = std::path::absolute(path)?;
+    let program = if cfg!(target_os = "macos") {
+        "/usr/bin/open"
+    } else if cfg!(target_os = "windows") {
+        "explorer.exe"
+    } else {
+        "xdg-open"
+    };
+    let mut cmd = std::process::Command::new(program);
+    cmd.arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    Ok(cmd)
+}
+
+#[test]
+fn folder_opener_preserves_an_absolute_path_as_one_argument() {
+    let folder = std::env::temp_dir().join("-test folder $x");
+    let cmd = open_command(&folder).unwrap();
+    assert_eq!(cmd.get_args().collect::<Vec<_>>(), [folder.as_os_str()]);
+}
+
 /// Reveal `path` in the OS file manager (Finder on macOS).
 pub fn reveal_in_os(path: &std::path::Path) {
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("open")
-            .args(["-R", &path.to_string_lossy()])
+        let _ = std::process::Command::new("/usr/bin/open")
+            .arg("-R")
+            .arg(path)
             .spawn();
     }
     #[cfg(target_os = "linux")]
@@ -332,7 +513,8 @@ pub fn reveal_in_os(path: &std::path::Path) {
     #[cfg(target_os = "windows")]
     {
         let _ = std::process::Command::new("explorer")
-            .args(["/select,", &path.to_string_lossy()])
+            .arg("/select,")
+            .arg(path)
             .spawn();
     }
 }

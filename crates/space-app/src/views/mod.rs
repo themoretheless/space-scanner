@@ -1,6 +1,7 @@
 mod cascade;
 mod radial;
 mod sunburst;
+pub(crate) use sunburst::push_segment_mesh;
 mod treemap;
 
 use crate::i18n::t;
@@ -40,7 +41,8 @@ impl ViewMode {
             Self::Sunburst => {
                 "Click selects · double-click opens · ↑ parent · ⌘-click adds to review"
             }
-            Self::Container | Self::Radial | Self::Cascade => {
+            Self::Container => "Drag to select tiles · double-click to open",
+            Self::Radial | Self::Cascade => {
                 "Click selects · double-click opens · ↑ parent · ⌘-click adds to review"
             }
         }
@@ -73,18 +75,32 @@ impl<'de> serde::Deserialize<'de> for ViewMode {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ViewFilter {
     pub query: String,
+    pub exclude: String,
+    pub inverted: bool,
+    #[serde(skip)]
+    exclude_regex: Option<Arc<regex_automata::meta::Regex>>,
+    #[serde(skip)]
+    exclude_lower: String,
+    #[serde(skip)]
+    exclude_src: String,
     pub ext: Option<String>,
     pub exts: Vec<String>,
     pub only_dirs: bool,
+    pub only_files: bool,
     pub min_size: u64,
     pub max_size: Option<u64>,
     pub use_regex: bool,
+    #[serde(skip)]
     pub regex_invalid: bool,
+    #[serde(skip)]
     query_lower: String,
+    #[serde(skip)]
     query_lower_src: String,
+    #[serde(skip)]
     compiled_regex: Option<Arc<regex_automata::meta::Regex>>,
 }
 
@@ -92,22 +108,77 @@ impl ViewFilter {
     pub fn rebuild_regex(&mut self) {
         self.query_lower = self.query.to_lowercase();
         self.query_lower_src.clone_from(&self.query);
-        self.compiled_regex = None;
-        self.regex_invalid = false;
-        if self.use_regex && !self.query.is_empty() {
-            let cfg = regex_automata::util::syntax::Config::new().case_insensitive(true);
-            match regex_automata::meta::Builder::new()
-                .syntax(cfg)
-                .build(&self.query)
-            {
-                Ok(re) => self.compiled_regex = Some(Arc::new(re)),
-                Err(_) => self.regex_invalid = true,
+        self.exclude_lower = self.exclude.to_lowercase();
+        self.exclude_src.clone_from(&self.exclude);
+        let compile = |pattern: &str| {
+            if !self.use_regex || pattern.is_empty() {
+                return None;
             }
+            let cfg = regex_automata::util::syntax::Config::new().case_insensitive(true);
+            regex_automata::meta::Builder::new()
+                .syntax(cfg)
+                .build(pattern)
+                .ok()
+                .map(Arc::new)
+        };
+        self.compiled_regex = compile(&self.query);
+        self.exclude_regex = compile(&self.exclude);
+        self.regex_invalid = !self.patterns_ready();
+    }
+
+    fn patterns_ready(&self) -> bool {
+        !self.use_regex
+            || ((self.query.is_empty()
+                || (self.query == self.query_lower_src && self.compiled_regex.is_some()))
+                && (self.exclude.is_empty()
+                    || (self.exclude == self.exclude_src && self.exclude_regex.is_some())))
+    }
+
+    fn contains_text(name: &str, query: &str, src: &str, lower: &str) -> bool {
+        if name.is_ascii() && query.is_ascii() {
+            return name
+                .as_bytes()
+                .windows(query.len())
+                .any(|part| part.eq_ignore_ascii_case(query.as_bytes()));
         }
+        let q: Cow<'_, str> = if query == src {
+            Cow::Borrowed(lower)
+        } else {
+            Cow::Owned(query.to_lowercase())
+        };
+        name.to_lowercase().contains(q.as_ref())
+    }
+
+    pub fn matches_node(&self, node: &space_core::Node, mode: SizeMode) -> bool {
+        !(self.only_files && node.synthetic)
+            && self.matches(&node.name, node.is_dir, node.size(mode))
     }
 
     pub fn matches(&self, name: &str, is_dir: bool, size: u64) -> bool {
-        if self.only_dirs && !is_dir {
+        // Invalid filters must stay empty in both directions.
+        if !self.patterns_ready()
+            || self.only_files && self.only_dirs
+            || self.max_size.is_some_and(|max| max < self.min_size)
+        {
+            return false;
+        }
+        self.matches_conditions(name, is_dir, size) != self.inverted
+    }
+
+    fn matches_conditions(&self, name: &str, is_dir: bool, size: u64) -> bool {
+        if !self.exclude.is_empty() {
+            let excluded = if self.use_regex {
+                self.exclude_regex
+                    .as_ref()
+                    .is_some_and(|re| re.is_match(name))
+            } else {
+                Self::contains_text(name, &self.exclude, &self.exclude_src, &self.exclude_lower)
+            };
+            if excluded {
+                return false;
+            }
+        }
+        if (self.only_dirs && !is_dir) || (self.only_files && is_dir) {
             return false;
         }
         if size < self.min_size {
@@ -122,7 +193,10 @@ impl ViewFilter {
             if is_dir {
                 return true;
             }
-            let e = crate::theme::extension_of(name);
+            let e = std::path::Path::new(name)
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
             let matched = self
                 .ext
                 .as_deref()
@@ -140,31 +214,24 @@ impl ViewFilter {
                         .as_ref()
                         .is_some_and(|re| re.is_match(name));
             }
-            // Most filenames and queries are ASCII. Compare borrowed bytes rather
-            // than allocating two lowercase strings for every candidate.
-            if name.is_ascii() && self.query.is_ascii() {
-                return name
-                    .as_bytes()
-                    .windows(self.query.len())
-                    .any(|part| part.eq_ignore_ascii_case(self.query.as_bytes()));
-            }
-            let q: Cow<'_, str> = if self.query_lower_src == self.query {
-                Cow::Borrowed(&self.query_lower)
-            } else {
-                Cow::Owned(self.query.to_lowercase())
-            };
-            if !name.to_lowercase().contains(q.as_ref()) {
-                return false;
-            }
+            return Self::contains_text(
+                name,
+                &self.query,
+                &self.query_lower_src,
+                &self.query_lower,
+            );
         }
         true
     }
 
     pub fn is_active(&self) -> bool {
         !self.query.is_empty()
+            || self.inverted
+            || !self.exclude.is_empty()
             || self.ext.is_some()
             || !self.exts.is_empty()
             || self.only_dirs
+            || self.only_files
             || self.min_size > 0
             || self.max_size.is_some()
             || self.use_regex
@@ -172,6 +239,12 @@ impl ViewFilter {
 
     pub fn active_count(&self) -> usize {
         let mut n = 0;
+        if self.inverted {
+            n += 1;
+        }
+        if !self.exclude.is_empty() {
+            n += 1;
+        }
         if !self.query.is_empty() {
             n += 1;
         }
@@ -179,7 +252,7 @@ impl ViewFilter {
             n += 1;
         }
         n += self.exts.len();
-        if self.only_dirs {
+        if self.only_dirs || self.only_files {
             n += 1;
         }
         if self.min_size > 0 {
@@ -201,9 +274,12 @@ impl ViewFilter {
     pub fn hash64(&self) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.query.hash(&mut h);
+        self.exclude.hash(&mut h);
+        self.inverted.hash(&mut h);
         self.ext.hash(&mut h);
         self.exts.hash(&mut h);
         self.only_dirs.hash(&mut h);
+        self.only_files.hash(&mut h);
         self.min_size.hash(&mut h);
         self.max_size.hash(&mut h);
         self.use_regex.hash(&mut h);
@@ -221,7 +297,10 @@ pub fn quantize_pos(px: f32) -> i16 {
 }
 
 pub(crate) fn theme_bits() -> u64 {
-    ((crate::theme::skin() as u64) << 1) | u64::from(crate::theme::high_contrast())
+    ((crate::theme::type_scale::body() as u64) << 8)
+        | ((crate::theme::ChartPalette::active() as u64) << 4)
+        | ((crate::theme::skin() as u64) << 1)
+        | u64::from(crate::theme::high_contrast())
 }
 
 pub fn truncate(s: &str, max: usize) -> Cow<'_, str> {
@@ -248,6 +327,7 @@ pub struct ViewAction {
     pub navigate: Option<NodeId>,
     pub select: Option<NodeId>,
     pub toggle_select: Option<NodeId>,
+    pub select_many: Option<Vec<NodeId>>,
     pub hover: Option<NodeId>,
     pub toggle_review: Option<NodeId>,
     pub delete_permanent: Option<NodeId>,
@@ -258,10 +338,81 @@ pub struct ViewAction {
     pub clear_filter: bool,
 }
 
-/// Same hover card in every map view so gestures stay discoverable.
-pub fn node_hover_ui(ui: &mut Ui, tree: &SpaceTree, id: NodeId, focus: NodeId, mode: SizeMode) {
+pub(crate) fn display_target(tree: &SpaceTree, id: NodeId) -> String {
     let n = tree.node(id);
-    ui.label(RichText::new(&n.name).strong());
+    let target = if n.synthetic {
+        n.parent.unwrap_or(tree.root)
+    } else {
+        id
+    };
+    tree.fs_path(target).display().to_string()
+}
+
+pub(crate) fn describe_node(
+    response: &egui::Response,
+    tree: &SpaceTree,
+    id: NodeId,
+    mode: SizeMode,
+    selected: bool,
+) {
+    response.ctx.accesskit_node_builder(response.id, |node| {
+        describe_accessible(node, tree, id, mode, selected)
+    });
+}
+fn describe_accessible(
+    node: &mut egui::accesskit::Node,
+    tree: &SpaceTree,
+    id: NodeId,
+    mode: SizeMode,
+    selected: bool,
+) {
+    let n = tree.node(id);
+    let path = display_target(tree, id);
+    let location = if n.synthetic {
+        format!("{} · {}", t("Containing folder"), path)
+    } else {
+        path
+    };
+    node.set_description(format!(
+        "{} · {}",
+        location,
+        crate::i18n::bytes(n.size(mode))
+    ));
+    node.set_selected(selected);
+}
+
+pub(crate) fn hover_path(ui: &mut Ui, tree: &SpaceTree, id: NodeId) {
+    let n = tree.node(id);
+    ui.set_max_width(ui.available_width().clamp(120., 440.));
+    if n.synthetic {
+        ui.label(t("Containing folder"));
+    }
+    ui.add(egui::Label::new(RichText::new(display_target(tree, id)).monospace()).wrap());
+}
+
+/// The checkbox signifies a direct review item, while an outline denotes
+/// selection. Tiny items expose both states through the shared tooltip.
+fn queue_badge(painter: &egui::Painter, center: Pos2) {
+    let rect = egui::Rect::from_center_size(center, egui::Vec2::splat(14.));
+    painter.rect_filled(rect.expand(1.5), 5., crate::theme::PANEL());
+    crate::widgets::paint_checkbox(painter, rect, crate::widgets::CheckVisual::Checked, false);
+}
+
+/// Same hover card in every map view so gestures stay discoverable.
+pub fn node_hover_ui(ui: &mut Ui, ctx: &DrawCtx<'_>, id: NodeId, single_open: bool) {
+    let (tree, focus, mode) = (ctx.tree, ctx.focus, ctx.mode);
+    let n = tree.node(id);
+    ui.label(RichText::new(crate::i18n::node_label(n).as_ref()).strong());
+    hover_path(ui, tree, id);
+    if ctx.selected == Some(id) || ctx.selected_set.contains(&id) {
+        ui.label(t("Selected"));
+    }
+    if ctx.review.contains(&id) {
+        ui.label(t("In basket"));
+    }
+    if n.permission_denied {
+        ui.label(t("Access denied"));
+    }
     let kind = t(if n.is_dir { "Folder" } else { "File" });
     let mut line = format!("{kind} · {}", crate::i18n::bytes(n.size(mode)));
     if n.is_dir && n.file_count > 0 {
@@ -280,6 +431,8 @@ pub fn node_hover_ui(ui: &mut Ui, tree: &SpaceTree, id: NodeId, focus: NodeId, m
         "Grouped leftovers · click to select · right-click to filter by type"
     } else if n.is_dir && id == focus {
         "Click to select · ↑ to go up · ⌘-click adds to review"
+    } else if n.is_dir && single_open {
+        "Click opens folders · ⌘-click adds to review"
     } else if n.is_dir {
         "Click to select · double-click to open · ⌘-click adds to review"
     } else {
@@ -287,7 +440,7 @@ pub fn node_hover_ui(ui: &mut Ui, tree: &SpaceTree, id: NodeId, focus: NodeId, m
     };
     ui.label(
         RichText::new(t(hint))
-            .size(crate::theme::type_scale::CAPTION)
+            .size(crate::theme::type_scale::caption())
             .color(MUTED()),
     );
 }
@@ -301,7 +454,7 @@ pub fn click_map_node(
     action: &mut ViewAction,
 ) {
     let n = tree.node(id);
-    if cmd && !n.synthetic && n.parent.is_some() {
+    if cmd && tree.can_review_node(n) {
         action.toggle_review = Some(id);
         action.select = Some(id);
         return;
@@ -341,7 +494,7 @@ pub fn node_context_menu(
             action.select = Some(id);
             ui.close_menu();
         }
-        if !n.synthetic && n.parent.is_some() {
+        if tree.can_review_node(n) {
             let label = if in_review {
                 t("Remove from review")
             } else {
@@ -363,11 +516,11 @@ pub fn node_context_menu(
             action.reveal = Some(id);
             ui.close_menu();
         }
-        if !n.synthetic && ui.button(t("Quick Look")).clicked() {
+        if cfg!(target_os = "macos") && !n.synthetic && ui.button(t("Quick Look")).clicked() {
             action.quick_look = Some(id);
             ui.close_menu();
         }
-        if !n.synthetic && ui.button(t("Open in Terminal")).clicked() {
+        if cfg!(target_os = "macos") && !n.synthetic && ui.button(t("Open in Terminal")).clicked() {
             action.open_terminal = Some(id);
             ui.close_menu();
         }
@@ -408,6 +561,7 @@ impl ViewAction {
             navigate: None,
             select: None,
             toggle_select: None,
+            select_many: None,
             hover: None,
             toggle_review: None,
             delete_permanent: None,
@@ -427,7 +581,7 @@ pub fn empty_filter_prompt(ui: &mut Ui, rect: egui::Rect, action: &mut ViewActio
             ui.vertical_centered(|ui| {
                 ui.label(
                     RichText::new(t("Nothing matches this filter"))
-                        .size(15.0)
+                        .size(crate::theme::type_scale::body() + 1.)
                         .color(MUTED()),
                 );
                 ui.add_space(8.0);
@@ -439,22 +593,46 @@ pub fn empty_filter_prompt(ui: &mut Ui, rect: egui::Rect, action: &mut ViewActio
     });
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct GeomKey {
-    pub view: u8,
-    pub focus: NodeId,
-    pub mode: SizeMode,
-    pub filter: u64,
-    pub selected: Option<NodeId>,
-    pub x: i16,
-    pub y: i16,
-    pub w: u16,
-    pub h: u16,
-    pub view_opts: u64,
+/// Selection, hover and the review queue are overlays, never geometry.
+/// Typed options keep new render settings from colliding in a bit field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Geometry {
+    Rings(usize, crate::settings::RingColor),
+    Tiles(usize, crate::settings::TreemapMode),
+    Circles(crate::i18n::Lang, crate::settings::ByteUnit, u32),
+    Bands(usize, u16),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GeomKey {
+    tree: usize,
+    pub(crate) focus: NodeId,
+    mode: SizeMode,
+    filter: u64,
+    origin: [i16; 2],
+    size: [u16; 2],
+    theme: u64,
+    geometry: Geometry,
+}
+
+impl GeomKey {
+    fn new(ctx: &DrawCtx<'_>, rect: egui::Rect, geometry: Geometry) -> Self {
+        Self {
+            // The app also invalidates its cache before mutating a tree in place.
+            tree: std::ptr::from_ref(ctx.tree) as usize,
+            focus: ctx.focus,
+            mode: ctx.mode,
+            filter: ctx.filter_hash,
+            origin: [quantize_pos(rect.left()), quantize_pos(rect.top())],
+            size: [quantize_px(rect.width()), quantize_px(rect.height())],
+            theme: theme_bits(),
+            geometry,
+        }
+    }
+}
+
 pub struct RadialBubble {
+    pub label: Option<(Pos2, Arc<egui::Galley>)>,
     pub id: NodeId,
     pub pos: Pos2,
     pub r: f32,
@@ -480,6 +658,7 @@ pub enum GeomCache {
     },
     Treemap {
         key: GeomKey,
+        marquee: Option<Pos2>,
         tiles: Vec<(NodeId, egui::Rect, usize)>,
     },
     Radial {
@@ -496,10 +675,11 @@ pub enum GeomCache {
 }
 
 pub struct DrawCtx<'a> {
+    pub settings: &'a crate::settings::AppSettings,
     pub tree: &'a SpaceTree,
     pub focus: NodeId,
     pub selected: Option<NodeId>,
-    pub selected_set: &'a [NodeId],
+    pub selected_set: &'a indexmap::IndexSet<NodeId>,
     pub hovered: Option<NodeId>,
     pub review: &'a [NodeId],
     pub mode: SizeMode,
@@ -534,7 +714,7 @@ pub fn child_ids<'a>(ctx: &DrawCtx<'a>, id: NodeId) -> Cow<'a, [NodeId]> {
             .copied()
             .filter(|&cid| {
                 let n = ctx.tree.node(cid);
-                ctx.filter.matches(&n.name, n.is_dir, n.size(ctx.mode))
+                ctx.filter.matches_node(n, ctx.mode)
             })
             .collect(),
     )
@@ -553,6 +733,8 @@ mod click_map_tests {
             file_count: 1,
             is_dir: true,
             synthetic: false,
+            permission_denied: false,
+            birthtime_unix: None,
             mtime_unix: 0,
             children,
             parent,
@@ -567,6 +749,8 @@ mod click_map_tests {
             file_count: 1,
             is_dir: false,
             synthetic: false,
+            permission_denied: false,
+            birthtime_unix: None,
             mtime_unix: 0,
             children: Vec::new(),
             parent: Some(parent),
@@ -588,8 +772,86 @@ mod click_map_tests {
             hardlink_candidates: 0,
             hardlinks_deduped: 0,
             skipped_roots: Vec::new(),
+            volume_key: None,
+            max_depth: None,
+            include_hidden: None,
             raw_root_bytes: None,
             raw_names: std::collections::HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn geometry_keys_remain_stable_for_overlay_and_subpixel_changes() {
+        let _guard = crate::app::UI_GLOBALS_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let tree = sample();
+        let settings = crate::settings::AppSettings::default();
+        for mode in ViewMode::ALL {
+            let ctx = egui::Context::default();
+            let mut geom = None;
+            let mut draw_frame = |width: f32, selected: Option<NodeId>, filter: ViewFilter| {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 600.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            let _ = draw(
+                                ui,
+                                mode,
+                                &mut DrawCtx {
+                                    settings: &settings,
+                                    tree: &tree,
+                                    focus: tree.root,
+                                    selected,
+                                    selected_set: &selected.into_iter().collect(),
+                                    hovered: selected,
+                                    review: selected.as_slice(),
+                                    mode: SizeMode::OnDisk,
+                                    filter: &filter,
+                                    filter_hash: filter.hash64(),
+                                    sunburst_rings: 2,
+                                    treemap_depth: 2,
+                                    treemap_mode: crate::settings::TreemapMode::Squarify,
+                                    cascade_depth: 5,
+                                    cascade_row_height: 32.,
+                                    geom: &mut geom,
+                                },
+                            );
+                        });
+                    },
+                );
+                match geom.as_ref().unwrap() {
+                    GeomCache::Sunburst { key, .. }
+                    | GeomCache::Radial { key, .. }
+                    | GeomCache::Cascade { key, .. }
+                    | GeomCache::Treemap { key, .. } => *key,
+                }
+            };
+            let base = draw_frame(800., None, Default::default());
+            assert_eq!(
+                base,
+                draw_frame(800.125, Some(NodeId(1)), Default::default()),
+                "{mode:?}"
+            );
+            assert_ne!(base, draw_frame(860., None, Default::default()), "{mode:?}");
+            assert_ne!(
+                base,
+                draw_frame(
+                    800.,
+                    None,
+                    ViewFilter {
+                        min_size: 2,
+                        ..Default::default()
+                    }
+                ),
+                "{mode:?}"
+            );
         }
     }
 
@@ -619,10 +881,11 @@ mod click_map_tests {
                             ui,
                             ViewMode::Sunburst,
                             &mut DrawCtx {
+                                settings: &crate::settings::AppSettings::default(),
                                 tree: &tree,
                                 focus: tree.root,
                                 selected: None,
-                                selected_set: &[],
+                                selected_set: &Default::default(),
                                 hovered: None,
                                 review: &[],
                                 mode: SizeMode::OnDisk,
@@ -675,12 +938,86 @@ mod click_map_tests {
         }
         frame(vec![button(select, egui::PointerButton::Primary, true)]);
         frame(vec![button(select, egui::PointerButton::Primary, false)]);
-        drop(frame);
         assert_eq!(
             action.select,
             Some(NodeId(1)),
             "action uses the right-clicked node, not the node behind the menu"
         );
+    }
+
+    #[test]
+    fn stable_ring_color_depends_on_name_and_not_rank() {
+        use crate::settings::RingColor;
+        let tree = sample();
+        let folder = tree.node(NodeId(1));
+        assert_eq!(
+            RingColor::Automatic.override_color(folder, tree.scanned_at_unix),
+            None
+        );
+        let color = RingColor::Folder
+            .override_color(folder, tree.scanned_at_unix)
+            .unwrap();
+        let mut moved = folder.clone();
+        moved.parent = None;
+        moved.allocated_size += 1;
+        assert_eq!(
+            RingColor::Folder.override_color(&moved, tree.scanned_at_unix),
+            Some(color)
+        );
+        assert_eq!(color, crate::theme::color_for(&folder.name, true));
+    }
+
+    #[test]
+    fn ring_zoom_is_opt_in_and_respects_modifiers() {
+        let tree = sample();
+        for (zoom, mods, open) in [
+            (false, egui::Modifiers::NONE, false),
+            (true, egui::Modifiers::NONE, true),
+            (true, egui::Modifiers::SHIFT, false),
+            (true, egui::Modifiers::CTRL, false),
+        ] {
+            let mut action = ViewAction::none();
+            sunburst::ring_click(&tree, NodeId(1), tree.root, mods, zoom, &mut action);
+            assert_eq!(action.navigate, open.then_some(NodeId(1)));
+            assert_eq!(action.toggle_review.is_some(), mods.ctrl);
+            assert_eq!(action.toggle_select.is_some(), mods.shift);
+        }
+    }
+
+    #[test]
+    fn hover_path_names_the_real_file_or_rollup_parent() {
+        let ctx = egui::Context::default();
+        let mut tree = sample();
+        for (synthetic, target) in [(false, 2), (true, 1)] {
+            tree.node_mut(NodeId(2)).synthetic = synthetic;
+            let expected = tree.fs_path(NodeId(target)).display().to_string();
+            let out = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| hover_path(ui, &tree, NodeId(2)));
+            });
+            assert!(out
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==expected)));
+        }
+    }
+
+    #[test]
+    fn files_only_skips_folders_and_grouped_rows() {
+        let mut tree = sample();
+        let mut filter = ViewFilter {
+            only_files: true,
+            ..Default::default()
+        };
+        let version = filter.hash64();
+        assert!(filter.is_active());
+        assert_eq!(filter.active_count(), 1);
+        assert!(!filter.matches_node(tree.node(NodeId(1)), SizeMode::OnDisk));
+        assert!(filter.matches_node(tree.node(NodeId(2)), SizeMode::OnDisk));
+        tree.node_mut(NodeId(2)).synthetic = true;
+        assert!(!filter.matches_node(tree.node(NodeId(2)), SizeMode::OnDisk));
+        filter.clear();
+        assert_ne!(version, filter.hash64());
+        assert!(!filter.is_active());
     }
 
     #[test]
@@ -798,6 +1135,80 @@ mod filter_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn inverted_filter_complements_valid_conditions_only() {
+        let mut f = ViewFilter {
+            query: "part".into(),
+            exclude: "draft".into(),
+            only_files: true,
+            min_size: 5,
+            max_size: Some(9),
+            ..Default::default()
+        };
+        f.rebuild_regex();
+        let normal = f.hash64();
+        let count = f.active_count();
+        for (name, dir, bytes) in [
+            ("part", false, 6),
+            ("part", true, 6),
+            ("part", false, 10),
+            ("note", false, 6),
+            ("part draft", false, 6),
+        ] {
+            f.inverted = false;
+            let expected = !f.matches(name, dir, bytes);
+            f.inverted = true;
+            assert_eq!(f.matches(name, dir, bytes), expected);
+        }
+        assert_ne!(normal, f.hash64());
+        assert_eq!(f.active_count(), count + 1);
+        f.max_size = Some(4);
+        assert!(!f.matches("part", false, 3));
+        f.max_size = None;
+        f.use_regex = true;
+        f.query = "(".into();
+        f.rebuild_regex();
+        assert!(!f.matches("nothing", false, 0));
+        f.clear();
+        assert!(!f.inverted && !f.is_active());
+    }
+
+    #[test]
+    fn exclude_matches_precede_extension_navigation_and_bad_regex_fails_closed() {
+        let mut f = ViewFilter::default();
+        let key = f.hash64();
+        f.exclude = "Врем".into();
+        f.rebuild_regex();
+        assert!(f.is_active());
+        assert_eq!(f.active_count(), 1);
+        assert_ne!(key, f.hash64());
+        assert!(!f.matches("временный", true, 5));
+        assert!(f.matches("cache.log", false, 5));
+        f.ext = Some("LOG".into());
+        f.query = "cache".into();
+        f.exclude = "tmp".into();
+        assert!(!f.matches("TMP", true, 5));
+        assert!(f.matches("data", true, 5));
+        assert!(!f.matches("cacheTMP.log", false, 5));
+        f.use_regex = true;
+        f.exclude = r"(-temp|\.bak)\.".into();
+        f.rebuild_regex();
+        assert!(!f.matches("Cache-TEMP.LOG", false, 5));
+        assert!(f.matches("Cache.log", false, 5));
+        let mut restored: ViewFilter =
+            serde_json::from_str(&serde_json::to_string(&f).unwrap()).unwrap();
+        assert!(!restored.matches("Cache.log", false, 5));
+        restored.rebuild_regex();
+        assert_eq!(restored.hash64(), f.hash64());
+        f.exclude = "(".into();
+        f.rebuild_regex();
+        assert!(f.regex_invalid);
+        assert!(!f.matches("data", true, 5));
+        assert!(!f.matches("cache.log", false, 5));
+        f.clear();
+        assert_eq!(f.hash64(), key);
     }
 
     #[test]

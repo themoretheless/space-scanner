@@ -49,6 +49,28 @@ pub fn has_ancestor_in_set(tree: &SpaceTree, queued: &HashSet<NodeId>, id: NodeI
     !queued.is_empty() && has_queued_ancestor(tree, &[], Some(queued), id)
 }
 
+/// Expanded folders and their visible children can both be highlighted.
+pub fn selection_bytes(
+    tree: &SpaceTree,
+    selected: &indexmap::IndexSet<NodeId>,
+    mode: SizeMode,
+) -> u64 {
+    selected
+        .iter()
+        .filter_map(|&id| {
+            let node = tree.try_node(id)?;
+            let mut cursor = node.parent;
+            while let Some(parent) = cursor {
+                if selected.contains(&parent) {
+                    return None;
+                }
+                cursor = tree.try_node(parent)?.parent;
+            }
+            Some(node.size(mode))
+        })
+        .fold(0u64, u64::saturating_add)
+}
+
 pub fn queue_bytes(tree: &SpaceTree, queue: &[NodeId], mode: SizeMode) -> u64 {
     let set = (queue.len() > 8).then(|| queue.iter().copied().collect::<HashSet<_>>());
     queue
@@ -62,13 +84,40 @@ pub fn queue_bytes(tree: &SpaceTree, queue: &[NodeId], mode: SizeMode) -> u64 {
         })
 }
 
+/// Add a batch without toggling already queued items. Folders cover any
+/// descendants regardless of which one appeared first in the filtered list.
+pub fn add_many(
+    tree: &SpaceTree,
+    queue: &mut Vec<NodeId>,
+    ids: impl IntoIterator<Item = NodeId>,
+) -> usize {
+    let before = queue.len();
+    let mut present: HashSet<_> = queue.iter().copied().collect();
+    queue.extend(
+        ids.into_iter()
+            .filter(|&id| tree.can_review(id) && present.insert(id)),
+    );
+    if queue.len() == before {
+        return 0;
+    }
+    let mut added = 0;
+    let mut index = 0;
+    queue.retain(|&id| {
+        let keep = !has_ancestor_in_set(tree, &present, id);
+        added += usize::from(index >= before && keep);
+        index += 1;
+        keep
+    });
+    added
+}
+
 /// Toggle `id` in `queue`: refuses root/synthetic/ancestor-covered nodes, and when
 /// adding a folder removes any descendants already queued under it.
 pub fn toggle_in_tree(tree: &SpaceTree, queue: &mut Vec<NodeId>, id: NodeId) {
     let Some(node) = tree.try_node(id) else {
         return;
     };
-    if node.synthetic || node.parent.is_none() {
+    if !tree.can_review_node(node) {
         return;
     }
     if let Some(i) = queue.iter().position(|x| *x == id) {
@@ -98,6 +147,8 @@ mod tests {
             file_count: 1,
             is_dir: true,
             synthetic: false,
+            permission_denied: false,
+            birthtime_unix: None,
             mtime_unix: 0,
             children: vec![NodeId(1)],
             parent: None,
@@ -120,6 +171,9 @@ mod tests {
             hardlink_candidates: 0,
             hardlinks_deduped: 0,
             skipped_roots: Vec::new(),
+            volume_key: None,
+            max_depth: None,
+            include_hidden: None,
             raw_root_bytes: None,
             raw_names: std::collections::HashMap::new(),
         };
@@ -147,6 +201,8 @@ mod tests {
             file_count: 3,
             is_dir: true,
             synthetic: false,
+            permission_denied: false,
+            birthtime_unix: None,
             mtime_unix: 0,
             children: vec![NodeId(1), NodeId(3)],
             parent: None,
@@ -158,6 +214,8 @@ mod tests {
             file_count: 2,
             is_dir: true,
             synthetic: false,
+            permission_denied: false,
+            birthtime_unix: None,
             mtime_unix: 0,
             children: vec![NodeId(2)],
             parent: Some(NodeId(0)),
@@ -169,6 +227,8 @@ mod tests {
             file_count: 1,
             is_dir: false,
             synthetic: false,
+            permission_denied: false,
+            birthtime_unix: None,
             mtime_unix: 0,
             children: Vec::new(),
             parent: Some(NodeId(1)),
@@ -180,6 +240,8 @@ mod tests {
             file_count: 1,
             is_dir: false,
             synthetic: false,
+            permission_denied: false,
+            birthtime_unix: None,
             mtime_unix: 0,
             children: Vec::new(),
             parent: Some(NodeId(0)),
@@ -194,6 +256,9 @@ mod tests {
             hardlink_candidates: 0,
             hardlinks_deduped: 0,
             skipped_roots: Vec::new(),
+            volume_key: None,
+            max_depth: None,
+            include_hidden: None,
             raw_root_bytes: None,
             raw_names: std::collections::HashMap::new(),
         };

@@ -34,17 +34,20 @@ impl SpaceApp {
                                 icons::show(ui, Icon::Scan, 20.0, ACCENT());
                                 ui.label(
                                     RichText::new(t("Where to look for space?"))
-                                        .size(type_scale::TITLE)
+                                        .size(type_scale::title())
                                         .strong(),
                                 );
                             });
                             ui.label(caption("The last result opens instantly. Rescan when you want fresh numbers."));
                             ui.add_space(S3);
                             ui.horizontal_wrapped(|ui| {
-                                if let Some(home) = std::env::var_os("HOME") {
+                                if let Some((home,downloads))=crate::downloads::user_folders() {
                                     icons::show(ui, Icon::Home, 16.0, MUTED());
                                     if ui.add_enabled(enabled, primary("Home folder")).clicked() {
-                                        target = Some(PathBuf::from(home));
+                                        target = Some(home.clone());
+                                    }
+                                    if ui.add_enabled(enabled, secondary("Downloads")).on_hover_text(downloads.display().to_string()).clicked() {
+                                        target=Some(downloads.clone());
                                     }
                                 }
                                 if ui.add_enabled(enabled, secondary("Folder…  ⌘O")).clicked() {
@@ -55,16 +58,23 @@ impl SpaceApp {
                                 }
                             });
                             ui.add_space(S4);
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(t("DISKS")).size(type_scale::CAPTION).color(MUTED()));
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(t("DISKS")).size(type_scale::caption()).color(MUTED()));
+                                use crate::volumes::VolumeSort;
+                                ui.selectable_value(&mut self.volume_sort,VolumeSort::Used,t("Used"));
+                                ui.selectable_value(&mut self.volume_sort,VolumeSort::Capacity,t("Capacity"));
+                                ui.selectable_value(&mut self.volume_sort,VolumeSort::Name,t("Name"));
                                 if self.volumes_loading {
                                     ui.spinner();
                                 } else if ui.add(ghost("Refresh disks")).clicked() {
                                     refresh = true;
                                 }
                             });
-                            let home = std::env::var_os("HOME").map(PathBuf::from);
-                            for volume in &self.volumes {
+                            let home=crate::downloads::user_folders().map(|(home,_)|home.clone());
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                            ui.ctx().request_repaint_after(std::time::Duration::from_secs(60));
+                            for volume in self.volume_sort.ordered(&self.volumes) {
                                 if home.as_ref() == Some(&volume.mount) {
                                     continue;
                                 }
@@ -78,10 +88,24 @@ impl SpaceApp {
                                         ui.horizontal_top(|ui| {
                                             ui.vertical(|ui| {
                                                 ui.set_width(info_w);
-                                                ui.add(egui::Label::new(RichText::new(&volume.name).strong()).truncate());
+                                                let title=if volume.offline {caption(&volume.name)} else {RichText::new(&volume.name).strong()};
+                                                ui.add(egui::Label::new(title).truncate());
+                                                if volume.is_boot() {
+                                                    crate::widgets::badge(ui, "Startup disk", MUTED(), "Contains the running operating system");
+                                                }
+                                                if volume.network {
+                                                    crate::widgets::badge(ui, "Network", if volume.offline { MUTED() } else { ACCENT() }, "Mounted network share");
+                                                } else if volume.external {
+                                                    crate::widgets::badge(ui, "External", if volume.offline { MUTED() } else { ACCENT() }, "External or removable storage");
+                                                }
                                                 ui.add(egui::Label::new(caption(volume.mount.display().to_string())).truncate())
                                                     .on_hover_text(volume.mount.display().to_string());
-                                                if volume.total > 0 {
+                                                let recent=self.recent.iter().map(|m|(m.root_path.as_str(),m.scanned_at_unix));
+                                                let current=self.tree.iter().map(|tree|(tree.root_path.as_str(),tree.scanned_at_unix));
+                                                if let Some(at)=volume.last_scan(recent.chain(current)) {
+                                                    ui.label(caption(crate::tr!("Last scanned {}",format_age(now.saturating_sub(at)))));
+                                                }
+                                                if volume.offline {ui.label(caption("Offline disk"));} else if volume.total > 0 {
                                                     crate::widgets::meter(ui, volume.used() as f32 / volume.total as f32, MUTED(), 4.0);
                                                     ui.label(caption(crate::tr!(
                                                         "{} used · {} free of {}",
@@ -91,7 +115,7 @@ impl SpaceApp {
                                                     )));
                                                 }
                                             });
-                                            if ui.add_enabled(enabled, secondary("Scan")).clicked() {
+                                            if ui.add_enabled(enabled && !volume.offline, secondary("Scan")).clicked() {
                                                 target = Some(volume.mount.clone());
                                             }
                                         });
@@ -101,15 +125,13 @@ impl SpaceApp {
                             if !self.recent.is_empty() {
                                 ui.add_space(S3);
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new(t("Saved result")).size(type_scale::LEAD).strong());
+                                    ui.label(RichText::new(t("Saved result")).size(type_scale::lead()).strong());
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         if ui.add_enabled(enabled, ghost("Clear all")).clicked() {
                                             clear_saved = true;
                                         }
                                     });
                                 });
-                                let now = std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
                                 let mut ordered: Vec<&space_core::CacheMeta> = self.recent.iter().collect();
                                 ordered.sort_by_key(|m| {
                                     let pinned = self.settings.pinned_roots.contains(&PathBuf::from(&m.root_path));
@@ -121,7 +143,10 @@ impl SpaceApp {
                                     ui.horizontal_top(|ui| {
                                         ui.vertical(|ui| {
                                             ui.set_width((ui.available_width() - 180.0).max(80.0));
-                                            ui.add(egui::Label::new(&saved.root_path).truncate()).on_hover_text(&saved.root_path);
+                                            let offline=crate::volumes::enclosing(&self.volumes,&saved_path).is_some_and(|v|v.offline);
+                                            if offline {ui.label(caption("Offline disk"));}
+                                            let path_label=if offline {caption(&saved.root_path)}else {RichText::new(&saved.root_path)};
+                                            ui.add(egui::Label::new(path_label).truncate()).on_hover_text(&saved.root_path);
                                             ui.label(caption(format!("{} · {}", crate::i18n::bytes(saved.total_size), format_age(now.saturating_sub(saved.scanned_at_unix)))));
                                         });
                                         if ui.add_enabled(enabled, secondary("Open")).clicked() {
@@ -152,6 +177,8 @@ impl SpaceApp {
         if let Some(path) = toggle_pin {
             if let Some(pos) = self.settings.pinned_roots.iter().position(|p| p == &path) {
                 self.settings.pinned_roots.remove(pos);
+            } else if self.settings.pinned_roots.len() >= 128 {
+                self.show_error(t("Unpin a scan before adding another.").into());
             } else {
                 self.settings.pinned_roots.push(path);
             }
@@ -162,9 +189,7 @@ impl SpaceApp {
             self.mode = Mode::Explore;
         }
         if choose_folder {
-            if let Some(path) = rfd::FileDialog::new().pick_folder() {
-                target = Some(path);
-            }
+            self.request_file_dialog(crate::app::FileAction::Scan);
         }
         if let Some(path) = target {
             self.choosing_target = false;
