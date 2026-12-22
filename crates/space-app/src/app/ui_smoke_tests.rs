@@ -4174,3 +4174,92 @@ fn startup_opens_overview_and_it_paints_capacity_and_largest_folders() {
         }
     }
 }
+
+#[test]
+fn folder_details_show_what_quick_clean_found_inside_and_link_to_it() {
+    let _ui = UI_GLOBALS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _restore = RestoreUiGlobals {
+        lang: i18n::get(),
+        high_contrast: theme::high_contrast(),
+        skin: theme::skin(),
+    };
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440., 900.));
+    let finding = |path: &str, risk: &str, bytes: u64| space_clean::Finding {
+        rule_id: "cache.case".into(),
+        category: "cache".into(),
+        risk: risk.into(),
+        path: path.into(),
+        bytes,
+        is_dir: true,
+        report_only: false,
+        root: None,
+        min_age_days: 0,
+        modified_unix: None,
+    };
+    for lang in [Lang::En, Lang::Ru] {
+        i18n::set(lang);
+        let mut app = SpaceApp::test_instance(synthetic_tree());
+        app.mode = Mode::Explore;
+        app.junk.set_report(space_clean::ScanReport {
+            total_bytes: 7 << 20,
+            findings: vec![
+                finding("/tmp/space-smoke-fixture/alpha/cache", "low", 5 << 20),
+                finding("/tmp/space-smoke-fixture/alpha/docker", "medium", 2 << 20),
+                finding("/tmp/elsewhere/cache", "low", 9 << 20),
+            ],
+            rules_matched: 1,
+            rules_scanned: 1,
+            skipped_roots: vec![],
+        });
+        app.selected = Some(NodeId(1));
+        app.selected_set = [NodeId(1)].into();
+        let ctx = egui::Context::default();
+        step_ui(&ctx, &mut app, 1440., 900.);
+        let frame = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| app.ui(ctx),
+        );
+        label_center(&frame, "Quick clean found inside", screen);
+        label_center(
+            &frame,
+            &crate::tr!("{} without risk", i18n::bytes(5 << 20)),
+            screen,
+        );
+        label_center(
+            &frame,
+            &crate::tr!("{} worth a look", i18n::bytes(2 << 20)),
+            screen,
+        );
+        // The view switcher shows every view at once.
+        for mode in ViewMode::ALL {
+            label_center(&frame, mode.label(), screen);
+        }
+        let review = label_center(&frame, "Review in Quick clean", screen);
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(review),
+                    egui::Event::PointerButton {
+                        pos: review,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Default::default(),
+                    },
+                    egui::Event::PointerButton {
+                        pos: review,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: Default::default(),
+                    },
+                ],
+                ..Default::default()
+            },
+            |ctx| app.ui(ctx),
+        );
+        assert!(matches!(app.mode, Mode::Clean));
+    }
+}

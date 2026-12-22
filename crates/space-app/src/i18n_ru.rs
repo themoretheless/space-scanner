@@ -1173,4 +1173,10 @@ static RU: &[(&str, &str)] = &[
     ("Select every safe finding and open Quick clean to review it", "Отметить всё безопасное и открыть быструю очистку для проверки"),
     ("Overview", "Обзор"),
     ("Checking…", "Проверяю…"),
+    // --- folders: found inside
+    ("Quick clean found inside", "Быстрая очистка нашла внутри"),
+    ("{} without risk", "{} без риска"),
+    ("{} worth a look", "{} стоит посмотреть"),
+    ("Review in Quick clean", "Проверить в быстрой очистке"),
+    ("Quick clean lists each item with its rule before anything is moved", "Быстрая очистка покажет каждый элемент и его правило, прежде чем что-либо переместить"),
 ];

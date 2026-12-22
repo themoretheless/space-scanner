@@ -1046,6 +1046,48 @@ impl SpaceApp {
         }
 
         let is_dir = node.is_dir;
+        let (inside_safe, inside_review) = if is_dir {
+            self.junk.found_inside(&PathBuf::from(&path))
+        } else {
+            (0, 0)
+        };
+        if inside_safe > 0 || inside_review > 0 {
+            egui::Frame::new()
+                .fill(PANEL_2())
+                .stroke(egui::Stroke::new(1.0_f32, ACCENT().gamma_multiply(0.5)))
+                .corner_radius(10)
+                .inner_margin(egui::Margin::same(S3 as i8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new(t("Quick clean found inside"))
+                            .color(ACCENT())
+                            .strong(),
+                    );
+                    if inside_safe > 0 {
+                        ui.label(crate::tr!(
+                            "{} without risk",
+                            crate::i18n::bytes(inside_safe)
+                        ));
+                    }
+                    if inside_review > 0 {
+                        ui.label(crate::tr!(
+                            "{} worth a look",
+                            crate::i18n::bytes(inside_review)
+                        ));
+                    }
+                    if ui
+                        .add(secondary("Review in Quick clean"))
+                        .on_hover_text(t(
+                            "Quick clean lists each item with its rule before anything is moved",
+                        ))
+                        .clicked()
+                    {
+                        self.set_mode(crate::app::Mode::Clean);
+                    }
+                });
+            ui.add_space(S3);
+        }
         let deletable = tree.can_review_node(node);
         if is_dir {
             if ui.add(block(ui, primary("Open folder"))).clicked() {
@@ -1306,14 +1348,37 @@ impl SpaceApp {
             }
             ui.horizontal(|ui| {
                 let mut view = self.view;
-                ui.menu_button(caption(format!("{} ▾", t(self.view.label()))), |ui| {
-                    for mode in ViewMode::ALL {
-                        if ui.selectable_label(view == mode, t(mode.label())).clicked() {
-                            view = mode;
-                            ui.close_menu();
+                // Every view one click away; the active one stands out like a tab.
+                egui::Frame::new()
+                    .fill(PANEL())
+                    .stroke(egui::Stroke::new(1.0_f32, BORDER()))
+                    .corner_radius(crate::theme::metrics::RADIUS_CONTROL)
+                    .inner_margin(egui::Margin::same(2))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        for mode in ViewMode::ALL {
+                            let on = view == mode;
+                            let label = RichText::new(t(mode.label()))
+                                .size(type_scale::caption())
+                                .color(if on { TEXT() } else { MUTED() });
+                            let button = egui::Button::new(label)
+                                .fill(if on { PANEL_2() } else { Color32::TRANSPARENT })
+                                .corner_radius(crate::theme::metrics::RADIUS_CONTROL);
+                            let response = ui.add(button);
+                            let name = t(mode.label()).to_owned();
+                            response.widget_info(move || {
+                                egui::WidgetInfo::selected(
+                                    egui::WidgetType::SelectableLabel,
+                                    true,
+                                    on,
+                                    name.as_str(),
+                                )
+                            });
+                            if response.clicked() {
+                                view = mode;
+                            }
                         }
-                    }
-                });
+                    });
                 if view != self.view {
                     self.set_view(view);
                 }

@@ -141,6 +141,29 @@ fn prune_nested_group_findings(mut findings: Vec<Finding>) -> Vec<Finding> {
 }
 
 /// Only explicit low-risk non-report-only rules qualify for automatic selection.
+fn found_inside(findings: &[Finding], dir: &Path) -> (u64, u64) {
+    let mut inside: Vec<&Finding> = findings
+        .iter()
+        .filter(|f| !f.report_only && f.path != dir && f.path.starts_with(dir))
+        .collect();
+    // Parents sort before their children, so a counted parent covers them.
+    inside.sort_by(|a, b| a.path.cmp(&b.path));
+    let (mut safe, mut review) = (0u64, 0u64);
+    let mut last: Option<&Path> = None;
+    for f in inside {
+        if last.is_some_and(|parent| f.path.starts_with(parent)) {
+            continue;
+        }
+        last = Some(&f.path);
+        if is_safe_finding(f) {
+            safe = safe.saturating_add(f.bytes);
+        } else {
+            review = review.saturating_add(f.bytes);
+        }
+    }
+    (safe, review)
+}
+
 pub fn is_safe_finding(finding: &Finding) -> bool {
     !finding.report_only && finding.risk_level() == space_clean::Risk::Low
 }
@@ -232,6 +255,16 @@ impl JunkPanelState {
             badge(risk_level_for(f))
         };
         Some((cat_title(&f.category), label, color, hint))
+    }
+
+    /// Cleanable findings strictly inside `dir`, as `(safe, worth a look)` byte
+    /// totals. A finding nested in another counted one is not counted again;
+    /// listed-only findings never count.
+    pub fn found_inside(&self, dir: &Path) -> (u64, u64) {
+        let Some(report) = self.report() else {
+            return (0, 0);
+        };
+        found_inside(&report.findings, dir)
     }
 
     pub fn clear_selection(&mut self) {
@@ -1446,6 +1479,35 @@ mod tests {
             min_age_days: 0,
             modified_unix: None,
         }
+    }
+
+    #[test]
+    fn found_inside_counts_each_path_once_and_skips_listed_only_and_outside() {
+        let at = |path: &str, risk: &str, bytes: u64, report_only: bool| Finding {
+            path: path.into(),
+            ..finding_with_risk("caches", risk, bytes, report_only, 0)
+        };
+        let findings = vec![
+            at("/u/Library/Caches", "low", 100, false),
+            // Nested in a counted finding: already part of its 100 bytes.
+            at("/u/Library/Caches/app", "low", 40, false),
+            at("/u/Library/Developer/Docker", "medium", 30, false),
+            at("/u/Library/Mail", "low", 7, true),
+            at("/u/Library", "low", 999, false),
+            at("/u/Downloads/a.dmg", "high", 50, false),
+            // A sibling whose name only starts like the folder.
+            at("/u/LibraryOld/x", "low", 5, false),
+        ];
+        let dir = std::path::Path::new("/u/Library");
+        assert_eq!(found_inside(&findings, dir), (100, 30));
+        assert_eq!(
+            found_inside(&findings, std::path::Path::new("/u")),
+            (999 + 5, 50)
+        );
+        assert_eq!(
+            found_inside(&findings, std::path::Path::new("/elsewhere")),
+            (0, 0)
+        );
     }
 
     fn finding(category: &str, bytes: u64, report_only: bool, index: usize) -> Finding {
