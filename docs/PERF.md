@@ -610,6 +610,10 @@ results do not support a speedup claim.
 
 ## Final working tree (2026-12-22)
 
+These two series cover the feature build later committed as `84dbc99`.
+The [published source](#published-source-2026-12-22) section covers the later
+accessibility and command reader fixes.
+
 **Quick Clean delivered both lists earlier in 31 of 32 pairs across two series.**
 The first series had 16 wins in 16 pairs. In the
 [repeat after the platform checks](#replication-after-platform-checks) it was 15 of 16. The time to
@@ -771,5 +775,90 @@ the same SHA-256 for all four JSON payloads,
 
 For the uninstrumented nightly builds, the CLI grew from 5,633,072 to
 6,033,536 bytes and the GUI from 14,928,288 to 16,422,272 bytes.
-The stable arm64 executable inside the local disk image is 16,474,800
-bytes. The package uses a separate stable toolchain.
+The stable arm64 executable in the earlier `84dbc99` local disk image was
+16,474,800 bytes. The package used a separate stable toolchain.
+
+## Published source (2026-12-22)
+
+[Source `9e9c390`](https://github.com/themoretheless/space-scanner/commit/9e9c390dc570da2fce9bf79cc707f009b3ccf8e4)
+delivered both Quick Clean lists earlier in **16 of 16 pairs**. The CLI
+used more memory in all 16 pairs and took longer in 10. The first list
+arrived earlier in 15 pairs. The earlier series showed mixed first-list
+timings, so the consistent gain across series is for both lists together.
+
+After a host restart, the session patch restored the original checkout in
+a separate directory. Source hashes matched the pre-restart baseline and
+candidate. The same fixture script recreated 32,992 files in 272 directories
+on a disposable APFS image. File modification times changed, so this run used a
+fresh reference export. Both builds used the same 50 packaged rule files,
+Rust 1.102.0-nightly (`e25a27c33`), thin LTO and one codegen unit on a
+128 GiB Apple M4 Max running macOS 27.3. The one-minute load ranged from
+32.4 to 122.8. Compare builds within each pair. Host load and filesystem
+caches differed from the earlier series.
+
+The 64 launches used eight alternating blocks, each with a fresh writable
+shadow per build and workload, then a warm repeat. Remounting leaves the
+host page cache intact. GUI time ends at the egui update containing the
+results, before display presentation. Each cell gives the median and range.
+Paired change is the median of the candidate minus baseline differences.
+A loss means the candidate value was higher.
+
+| Metric | Phase | Baseline | Candidate | Paired change | Losses / 8 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Scan ms | Remount | 152.54 (130.69–180.12) | 167.59 (136.05–369.58) | +5.93 | 5 |
+| Scan ms | Warm | 71.39 (67.17–85.12) | 75.99 (68.20–91.51) | +2.47 | 5 |
+| Scan RSS MiB | Remount | 5.867 (5.828–5.938) | 9.891 (9.828–9.969) | +4.008 | 8 |
+| Scan RSS MiB | Warm | 5.883 (5.812–5.953) | 9.899 (9.812–9.938) | +4.008 | 8 |
+| First list ms | Remount | 251.91 (229.56–286.24) | 192.35 (139.86–409.06) | -63.08 | 1 |
+| First list ms | Warm | 279.44 (251.25–340.83) | 182.69 (170.92–257.33) | -79.71 | 0 |
+| Both lists ms | Remount | 586.40 (475.81–655.52) | 364.99 (308.17–482.91) | -179.64 | 0 |
+| Both lists ms | Warm | 537.21 (419.63–598.74) | 376.67 (289.31–484.52) | -132.47 | 0 |
+| App RSS MiB | Remount | 206.008 (202.141–209.297) | 195.852 (189.344–200.688) | -10.461 | 0 |
+| App RSS MiB | Warm | 167.789 (166.375–169.344) | 165.852 (155.406–167.375) | -2.125 | 1 |
+
+The image checksum stayed unchanged. All 32 CLI exports matched the
+reference digest `685f713bb6e7bb705c675e9870a8dee348b94b055bf0909a0fc1dbe321f202a7`
+under the [same tree comparison](#final-working-tree-2026-12-22). Each
+timed GUI launch returned 512 findings and eight downloads. Four untimed
+runs also matched the earlier ordered JSON digest
+`b0984ad7b68a47e21e59c9b93fad99d7299d414d4da1d5ee90e9b6725d9a2851`,
+including every checked item and the 2 MiB basket.
+
+The arm64 executable in [CI artifact 17575897884](https://github.com/themoretheless/space-scanner/actions/runs/51125427780/job/157881811947)
+was 16,532,992 bytes. It was built with stable Rust. The timing probes ran
+in separate nightly binaries.
+
+### macOS command output
+
+The [original CI failure](https://github.com/themoretheless/space-scanner/actions/runs/51122412489/job/157871245844)
+involved a child writing 384 KiB to stdout and 512 KiB to stderr. The
+[reader](../crates/space-app/src/volumes.rs#L14) now waits for activity
+on either stream and stops polling a stream at EOF. It caps each idle
+wait at 15 ms to recheck child exit and retains the five-second test
+deadline. The [new regression](../crates/space-app/src/volumes.rs#L567)
+also checks all 8 MiB of stderr when stdout has already closed.
+
+For this isolated test, two release binaries used the reader from `5d5ebad`
+and `9e9c390`, the same shell command and the same comparison of all output
+bytes and exit code 7. Both used Rust 1.98.1, thin LTO and one codegen
+unit on the same Mac. Each requested buffer size had eight pairs, with
+each version first four times. A timeout counts as a failed attempt and
+has no completion time. These measurements apply to process output only.
+
+In the first 32 pairs, the original reader timed out 16 times. The
+revised one completed all 32 commands. With the system defaults, median
+completion time fell from 1,116.52 to 30.30 ms. The table shows the
+independent repeat after the host restart. Each median covers successful
+commands only.
+
+| Requested socket buffer | Before, completed | After, completed | Before ms | After ms |
+| --- | ---: | ---: | ---: | ---: |
+| Default | 8/8 | 8/8 | 1,516.84 | 28.03 |
+| 1 KiB | 0/8 | 8/8 | — | 44.54 |
+| 2 KiB | 0/8 | 8/8 | — | 31.29 |
+| 4 KiB | 8/8 | 8/8 | 3,200.60 | 26.30 |
+
+Both versions completed 16 pairs. The new reader finished sooner
+in all 16. The one-minute load ranged from 52.0 to 120.7 during the
+repeat. Requested buffer sizes apply to both ends of the socket. The
+operating system may adjust them.
