@@ -4110,6 +4110,61 @@ fn quick_clean_only_paints_capacity_for_the_home_mount() {
 }
 
 #[test]
+fn header_direction_mirrors_tabs_and_keeps_their_click_targets() {
+    let _ui = UI_GLOBALS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _restore = RestoreUiGlobals {
+        lang: i18n::get(),
+        high_contrast: theme::high_contrast(),
+        skin: theme::skin(),
+    };
+    for lang in [Lang::En, Lang::Ru] {
+        i18n::set(lang);
+        for width in [640., 1280.] {
+            for rtl in [false, true] {
+                let ctx = egui::Context::default();
+                let mut app = SpaceApp::test_instance(synthetic_tree());
+                app.mode = Mode::Clean;
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 560.));
+                let draw = |app: &mut SpaceApp, events| {
+                    ctx.run(
+                        egui::RawInput {
+                            screen_rect: Some(screen),
+                            events,
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            egui::TopBottomPanel::top("test_header")
+                                .exact_height(crate::theme::metrics::APP_BAR_H)
+                                .show(ctx, |ui| {
+                                    app.workspace_header(ui, super::ui::Density::of(width), rtl)
+                                });
+                        },
+                    )
+                };
+                draw(&mut app, vec![]);
+                let frame = draw(&mut app, vec![]);
+                let clean = label_center(&frame, "Quick clean", screen);
+                let folders = label_center(&frame, "Folders", screen);
+                let menu = label_center(&frame, "More", screen);
+                assert_eq!(clean.x > folders.x, rtl);
+                assert_eq!(folders.x > menu.x, rtl);
+                for (key, center) in [("Quick clean", clean), ("Folders", folders)] {
+                    let rect = ctx
+                        .read_response(egui::Id::new(("workspace-tab", key)))
+                        .unwrap()
+                        .rect;
+                    assert!(rect.contains(center));
+                    // Text sits on the opposite side of the tab center from its icon.
+                    assert_eq!(center.x < rect.center().x, rtl);
+                }
+                draw(&mut app, click_at(folders));
+                assert!(app.mode == Mode::Explore);
+            }
+        }
+    }
+}
+
+#[test]
 fn startup_opens_overview_and_it_paints_capacity_and_largest_folders() {
     let _ui = UI_GLOBALS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let _restore = RestoreUiGlobals {

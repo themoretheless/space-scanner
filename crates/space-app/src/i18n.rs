@@ -55,11 +55,13 @@ pub fn byte_unit() -> crate::settings::ByteUnit {
     }
 }
 
-/// Whether `lang` renders right-to-left (stub ready for future RTL locales).
-#[allow(dead_code)]
+/// Native names use the locale's own script, independent of the host language.
 pub fn is_rtl(lang: Lang) -> bool {
-    let _ = lang;
-    false
+    native_name_is_rtl(lang.native_name())
+}
+
+fn native_name_is_rtl(name: &str) -> bool {
+    unicode_bidi::get_base_direction(name) == unicode_bidi::Direction::Rtl
 }
 
 /// Language from the environment (`LC_ALL`, `LC_MESSAGES`, `LANG`).
@@ -474,6 +476,14 @@ mod tests {
         assert_eq!(forms(111), "111 элементов");
         assert_eq!(count_in(Lang::En, 1, "item"), "1 item");
         assert_eq!(count_in(Lang::En, 3, "item"), "3 items");
+    }
+
+    #[test]
+    fn native_name_direction_uses_the_first_strong_character() {
+        assert!(native_name_is_rtl("العربية"));
+        assert!(native_name_is_rtl("123 · עברית"));
+        assert!(!native_name_is_rtl("English (עברית)"));
+        assert!(!native_name_is_rtl("123"));
     }
 
     #[test]
