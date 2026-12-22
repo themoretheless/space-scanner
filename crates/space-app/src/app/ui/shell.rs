@@ -48,6 +48,27 @@ impl SpaceApp {
             });
     }
 
+    pub(in crate::app) fn workspace_header(&mut self, ui: &mut egui::Ui, d: Density, rtl: bool) {
+        let leading = Layout::left_to_right(Align::Center);
+        let trailing = Layout::right_to_left(Align::Center);
+        let (leading, trailing) = if rtl {
+            (trailing, leading)
+        } else {
+            (leading, trailing)
+        };
+        ui.allocate_ui_with_layout(ui.available_size_before_wrap(), leading, |ui| {
+            ui.spacing_mut().item_spacing.x = S2;
+            brand(ui, d != Density::Narrow);
+            self.mode_tabs(ui);
+            ui.with_layout(trailing, |ui| {
+                self.more_menu(ui);
+                if d == Density::Wide && self.scan.is_none() {
+                    self.status_note(ui);
+                }
+            });
+        });
+    }
+
     pub(super) fn app_bar(&mut self, ctx: &egui::Context, d: Density) {
         let explore = self.mode == Mode::Explore && self.tree.is_some() && !self.choosing_target;
 
@@ -60,17 +81,7 @@ impl SpaceApp {
                     .stroke(egui::Stroke::new(1.0_f32, BORDER())),
             )
             .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = S2;
-                    brand(ui, d != Density::Narrow);
-                    self.mode_tabs(ui);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        self.more_menu(ui);
-                        if d == Density::Wide && self.scan.is_none() {
-                            self.status_note(ui);
-                        }
-                    });
-                });
+                self.workspace_header(ui, d, crate::i18n::is_rtl(crate::i18n::get()));
             });
 
         if explore {
@@ -735,18 +746,30 @@ fn tab(
             PANEL_2().gamma_multiply(0.5),
         );
     }
+    let rtl = ui.layout().prefer_right_to_left();
+    let from_start = |offset: f32| {
+        if rtl {
+            rect.right() - offset
+        } else {
+            rect.left() + offset
+        }
+    };
     icons::paint(
         painter,
         icon,
         egui::Rect::from_center_size(
-            egui::pos2(rect.left() + 12.0 + 8.0, rect.center().y),
+            egui::pos2(from_start(20.0), rect.center().y),
             egui::vec2(16.0, 16.0),
         ),
         if on { ACCENT() } else { color },
     );
     painter.text(
-        egui::pos2(rect.left() + 12.0 + 16.0 + 8.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
+        egui::pos2(from_start(36.0), rect.center().y),
+        if rtl {
+            egui::Align2::RIGHT_CENTER
+        } else {
+            egui::Align2::LEFT_CENTER
+        },
         label,
         font,
         color,

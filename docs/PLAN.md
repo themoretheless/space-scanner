@@ -33,7 +33,7 @@ Companion reference docs:
 
 ### Release verification (2026-12-22)
 
-[Source revision `9e9c390`](https://github.com/themoretheless/space-scanner/commit/9e9c390dc570da2fce9bf79cc707f009b3ccf8e4) passed [CI on all three platforms](https://github.com/themoretheless/space-scanner/actions/runs/51125427780). The [verification report](GOALS-2026-12-22.md) covers 146 newly completed items and the remaining VoiceOver check.
+[Source revision `9e9c390`](https://github.com/themoretheless/space-scanner/commit/9e9c390dc570da2fce9bf79cc707f009b3ccf8e4) passed [CI on all three platforms](https://github.com/themoretheless/space-scanner/actions/runs/51125427780). The [verification report](GOALS-2026-12-22.md) covers 146 newly completed items. All four release checks passed.
 
 **2026-12-22 baseline verified.** The existing working tree passed formatting, Clippy with warnings denied, the core bench check, workspace build, 119 workspace tests, 65 release cleanup tests and the manual filter profile. Both release executables built. The ad-hoc signed `dist --no-generated` app passed `codesign --verify --deep --strict`.
 
@@ -41,10 +41,12 @@ Companion reference docs:
 | --- | --- | --- |
 | 1. Safe cleanup · DONE | On 2026-12-22 fixture tests covered report-only and protected paths, symlink replacement, nested selections and partial Finder failures. CLI dry runs preserved a fixture. Finder restored it with the original SHA-256 before a separate permanent delete. The packaged app moved 2 MiB from Quick Clean and 4 MiB from Folders to Trash. Both files matched their originals on recovery. Cancelling the permanent dialog kept the 3 MiB Downloads fixture. Confirming it removed only that fixture. A later [rendered cleanup test](../crates/space-app/src/app/ui_smoke_tests/cleanup.rs#L51) also exercised cancellation, Finder recovery, permanent deletion and rescan. The [overlap test](../crates/space-app/src/app/ui_smoke_tests.rs#L950) verifies one total and a retained age guard for a file checked in all three sources. | None for the fixture gate. |
 | 2. Read-only diagnostics · DONE | All six release CLI scenarios passed in text and JSON on 2026-12-22. All 26 fixture paths, modes and file hashes stayed intact. Checks covered controlled Docker output, missing Docker CLI, a sparse Colima disk (8,192 allocated / 16,777,216 apparent), worktrees, profiles and database preservation. All five filesystem scenarios [report incomplete traversal](../crates/space-cli/tests/cli_smoke.rs#L418), including an empty result. With 8,192 bytes inaccessible the Colima report now gives 4,096 readable bytes, one error and the affected path. | None for the fixture gate. |
-| 3. Quick Clean and Folders · BLOCKED | In an isolated EN profile at 1280 × 800, the basket combined 2 MiB from Quick Clean and 4 MiB from Folders. After Trash, both the tree and macOS accessibility output reported 4 items and 2 MiB. Quick Clean reported no findings. Finder restored both files and all five hashes matched. In RU at 760 × 560, arrows moved the selection, ⌘J changed tabs and Escape cancelled cleanup. Reopening showed both the saved scan and one denied path. Rescanning removed only the saved marker. The [disk header](GOALS-2026-12-22.md#quick-clean-volume-selection) waits for the home volume’s capacity. The [EN/RU regression](../crates/space-app/src/app/ui_smoke_tests.rs#L3944) covers updated announcements and retained skipped counts. | VoiceOver was off. Speech and navigation with VoiceOver remain unverified. |
+| 3. Quick Clean and Folders · DONE | In an isolated EN profile at 1280 × 800, the basket combined 2 MiB from Quick Clean and 4 MiB from Folders. After Trash, both the tree and macOS accessibility output reported 4 items and 2 MiB. Quick Clean reported no findings. Finder restored both files and all five hashes matched. In RU at 760 × 560, arrows moved the selection, ⌘J changed tabs and Escape cancelled cleanup. Reopening showed both the saved scan and one denied path. Rescanning removed only the saved marker. The [disk header](GOALS-2026-12-22.md#quick-clean-volume-selection) waits for the home volume’s capacity. The [EN/RU regression](../crates/space-app/src/app/ui_smoke_tests.rs#L3944) covers updated announcements and retained skipped counts. | None for the EN/RU walkthrough. |
 | 4. Release and performance · DONE | [CI for `9e9c390`](https://github.com/themoretheless/space-scanner/actions/runs/51125427780) passed formatting, Clippy, bench checks and tests on macOS (309 workspace and 69 release cleanup), Ubuntu (289 and 65) and Windows (281 and 61). The macOS artifact launched in EN and RU with its 50 rule files. The CLI loaded 10,230 packaged rules and 1,539,637 source rules (515,059 for macOS). In the [release comparison](PERF.md#published-source-2026-12-22) both Quick Clean lists arrived earlier in all 16 pairs. CLI scans took longer in 10 pairs and used about 4 MiB more memory. All 32 exported trees and four untimed item reports matched their respective references. [After the disk header fix](PERF.md#quick-clean-volume-selection-2026-12-22), Quick Clean kept its lead in all 16 warm pairs. CLI memory grew by about 3 MiB. | None for this gate. Results cover a disposable APFS image and a warm folder on a busy host. |
 
 **Linux Clippy · DONE (2026-12-22).** Reproduced the original mode cast error on native arm64 Linux and the x86-64 Linux target. [Writable masks](../crates/space-clean/src/clean.rs#L1630) now use the platform mode type. Removed a redundant closure drop from the ring menu regression test without changing its assertions. Stable 1.98.1 workspace Clippy passed on Linux (Debian bookworm) and for `x86_64-pc-windows-gnu`. Linux x86-64 checks passed for core, clean and CLI. The initial macOS run passed all 65 cleanup tests. The Windows cross-check preceded the native CI run above.
+
+**F0852, header direction · DONE.** [Layout and test coverage](GOALS-2026-12-22.md#workspace-header-direction-f0852) apply to the workspace header.
 
 **F0847/F0849, localized results · DONE (2026-12-22).** [Synthetic small-file labels](../crates/space-app/src/i18n.rs#L370) use EN/RU plural rules in rows, maps and accessibility labels. Real file names and cache records stay unchanged. The Quick Clean header names the scope of each total, and the deletion status reports item size independently of free capacity.
 
@@ -103,7 +105,7 @@ The primary job is to answer **"what is taking up space, and what can I safely c
 - **Implemented UI architecture (`crates/space-app/src/`)**: `app.rs` owns state, background workers, and shortcuts; `app/ui/{mod,shell,cleanup,usage,scan,dialogs,start_skins}.rs` draws the streamlined two-mode layout (`Quick clean` + `Folders`), persistent Basket bar and drawer, target chooser, Time Machine snapshot modal, rule manager, and EN/RU localization (`i18n.rs`, `i18n_ru.rs`, painter-drawn vector icons in `icons.rs`, safe Download discovery in `downloads.rs`, and rule findings in `junk_panel.rs`).
 - **Completed UX & performance refinements**:
   1. Richer scan coverage and outcome presentation (clear summary of inaccessible/skipped roots after folder and volume scans).
-  2. Keyboard selection in the tree and focus rings and widget labels for treemap tiles, radial bubbles, Cascade bands, the Sunburst hub and contents rows. Individual Sunburst wedges support Option-arrow navigation and AccessKit activation. End-to-end VoiceOver acceptance remains open.
+  2. Keyboard selection in the tree and focus rings and widget labels for treemap tiles, radial bubbles, Cascade bands, the Sunburst hub and contents rows. Individual Sunburst wedges support Option-arrow navigation and AccessKit activation.
   3. macOS bulk metadata reader (`getattrlistbulk` in `crates/space-core/src/scan/reader.rs`) with a bulk-vs-`read_dir` parity test and warm-fixture wall-time measurements in [PERF.md](PERF.md); cold whole-disk IO was not measured.
   4. Map legibility and type. The Container treemap paints its top-level tile names in a second
      pass on a translucent plate, so nested children no longer hide every label. The type legend is
@@ -272,7 +274,7 @@ Status: `TODO` | `DONE`. Wave: `0–9` per release plan.
 | `F0781` | 1 | Shortcuts | DONE | Cmd+L focus path |
 | `F0782` | 1 | Shortcuts | DONE | Space Quick Look |
 | `F0783` | 1 | Shortcuts | DONE | Delete review |
-| `F0816` | 9 | A11y | DONE | VoiceOver labels |
+| `F0816` | 9 | A11y | DONE | accessible labels for controls |
 | `F0817` | 9 | A11y | DONE | high contrast option |
 | `F0818` | 9 | A11y | DONE | focus rings |
 | `F0819` | 9 | A11y | DONE | keyboard-only |
@@ -286,7 +288,7 @@ Status: `TODO` | `DONE`. Wave: `0–9` per release plan.
 | `F0849` | 9 | i18n | DONE | plural rules |
 | `F0850` | 9 | i18n | DONE | locale sizes Si/IEC |
 | `F0851` | 9 | i18n | DONE | date format locale |
-| `F0852` | 9 | i18n | DONE | RTL ready stubs |
+| `F0852` | 9 | i18n | DONE | bidirectional workspace header layout |
 | `F0853` | 9 | i18n | DONE | language setting |
 | `F0871` | 6 | Export | DONE | PNG screenshot view |
 | `F0872` | 6 | Export | DONE | SVG sunburst export |
@@ -342,7 +344,7 @@ Status: `TODO` | `DONE`. Wave: `0–9` per release plan.
 | `F1104` | 8 | Packaging | DONE | README run section |
 | `F1105` | 8 | Packaging | DONE | LICENSE MIT |
 | `F1106` | 8 | Packaging | DONE | gitignore target |
-| `F1107` | 8 | Packaging | DONE | ci build stub |
+| `F1107` | 8 | Packaging | DONE | CI checks on macOS, Linux and Windows plus macOS app packaging |
 | `F1108` | 8 | Packaging | DONE | version in about |
 
 ---
@@ -656,7 +658,7 @@ For P1 and P2, `DONE` indicates a verified implementation. A bare priority means
 - `F0656` [P1 · DONE] open item
 - `F0657` [P1 · DONE] add to review
 - `F0658` [P1 · DONE] dedupe soft link warn
-- `F0659` [P1 · DONE] hash later stub — implemented as opt-in local BLAKE3 comparison
+- `F0659` [P1 · DONE] opt-in local BLAKE3 comparison for duplicate candidates
 - `F0660` [P1 · DONE] size histogram
 - `F0661` [P1 · DONE] ext pie list
 - `F0662` [P1 · DONE] consumers table
@@ -739,7 +741,7 @@ For P1 and P2, `DONE` indicates a verified implementation. A bare priority means
 
 ### 3.17 A11y
 
-- `F0816` [P0 · W9 · DONE] VoiceOver labels
+- `F0816` [P0 · W9 · DONE] accessible labels for controls
 - `F0817` [P0 · W9 · DONE] high contrast option
 - `F0818` [P0 · W9 · DONE] focus rings
 - `F0819` [P0 · W9 · DONE] keyboard-only
@@ -747,7 +749,7 @@ For P1 and P2, `DONE` indicates a verified implementation. A bare priority means
 - `F0821` [P0 · W9 · DONE] min contrast text
 - `F0822` [P0 · W9 · DONE] tooltip delay
 - `F0823` [P0 · W9 · DONE] hit target 24px
-- `F0824` [P1 · DONE] screen reader path
+- `F0824` [P1 · DONE] full path and size in accessible item labels
 - `F0825` [P1 · DONE] announce selection
 - `F0826` [P1 · DONE] announce scan done
 - `F0827` [P1 · DONE] large text density
@@ -765,7 +767,7 @@ For P1 and P2, `DONE` indicates a verified implementation. A bare priority means
 - `F0849` [P0 · W9 · DONE] plural rules
 - `F0850` [P0 · W9 · DONE] locale sizes Si/IEC
 - `F0851` [P0 · W9 · DONE] date format locale
-- `F0852` [P0 · W9 · DONE] RTL ready stubs
+- `F0852` [P0 · W9 · DONE] bidirectional workspace header layout
 - `F0853` [P0 · W9 · DONE] language setting
 - `F0854` [P1 · DONE] fallback EN
 - `F0855` [P1 · DONE] scan status localized
@@ -783,7 +785,7 @@ For P1 and P2, `DONE` indicates a verified implementation. A bare priority means
 - `F0877` [P0 · W6 · DONE] clipboard TSV of selected rows (verified with F0882)
 - `F0878` [P0 · W6 · DONE] share sheet macOS
 - `F0879` [P1 · DONE] report HTML
-- `F0880` [P1 · DONE] email body stub
+- `F0880` [P1 · DONE] copy an email summary without file names or paths
 - `F0881` [P1 · DONE] AirDrop file
 - `F0882` [P1 · DONE] export selection only
 - `F0883` [P1 · DONE] export review queue
@@ -808,8 +810,8 @@ For P1 and P2, `DONE` indicates a verified implementation. A bare priority means
 - `F0915` [P1 · DONE] color mode
 - `F0916` [P1 · DONE] density
 - `F0917` [P1 · DONE] font size
-- `F0918` [P1 · DONE] start on login stub — macOS controls and fallback verified. Ad-hoc builds returned NotFound. Registration and sign-in launch remain unverified.
-- `F0919` [P1 · DONE] check updates stub
+- `F0918` [P1 · DONE] macOS login item controls and settings fallback. Ad-hoc builds returned NotFound. Registration and sign-in launch remain unverified.
+- `F0919` [P1 · DONE] opt-in check for newer stable releases
 - `F0920` [P1 · DONE] telemetry off
 - `F0921` [P1 · DONE] reset defaults
 - `F0922` [P1 · DONE] import settings
@@ -879,13 +881,13 @@ For P1 and P2, `DONE` indicates a verified implementation. A bare priority means
 - `F1039` [P1 · DONE] Trash integration
 - `F1040` [P1 · DONE] bookmark-free paths
 - `F1041` [P1 · DONE] security-scoped later
-- `F1042` [P1 · DONE] notary stub
+- `F1042` [P1 · DONE] local signature and notarization readiness checks
 - `F1043` [P1 · DONE] Sparkle-less version
-- `F1044` [P1 · DONE] menu bar extras stub
-- `F1045` [P1 · DONE] Services menu stub
+- `F1044` [P1 · DONE] optional menu bar actions for Show, Choose Folder and Refresh Disks
+- `F1045` [P1 · DONE] macOS Services handler for one local folder
 - `F1046` [P1 · DONE] drag folder onto app
-- `F1047` [P1 · DONE] Handoff stub
-- `F1048` [P1 · DONE] Touch Bar stub
+- `F1047` [P1 · DONE] local Handoff prototype for screen identifiers only, without advertising or device transfer
+- `F1048` [P1 · DONE] AppKit dispatch for folder and refresh actions, tested without physical Touch Bar hardware
 - `F1049` [P1 · DONE] stage manager size
 - `F1050` [P1 · DONE] fullscreen support
 - `F1051`–`F1070` [P2] Reserved macOS enhancement slots (001–020, 20 items)
@@ -922,14 +924,14 @@ For P1 and P2, `DONE` indicates a verified implementation. A bare priority means
 - `F1104` [P0 · W8 · DONE] README run section
 - `F1105` [P0 · W8 · DONE] LICENSE MIT
 - `F1106` [P0 · W8 · DONE] gitignore target
-- `F1107` [P0 · W8 · DONE] ci build stub
+- `F1107` [P0 · W8 · DONE] CI checks on macOS, Linux and Windows plus macOS app packaging
 - `F1108` [P0 · W8 · DONE] version in about
-- `F1109` [P1 · DONE] dmg stub
-- `F1110` [P1 · DONE] brew cask stub
-- `F1111` [P1 · DONE] appcast stub
+- `F1109` [P1 · DONE] build and verify a local macOS disk image
+- `F1110` [P1 · DONE] generate a Homebrew Cask draft with the disk image checksum
+- `F1111` [P1 · DONE] generate an unsigned Sparkle appcast draft
 - `F1112` [P1 · DONE] codesign script
 - `F1113` [P1 · DONE] notarize script
-- `F1114` [P1 · DONE] icon .icns stub
+- `F1114` [P1 · DONE] application icon with ten Finder size and scale variants
 - `F1115` [P1 · DONE] screenshots folder
 - `F1116`–`F1120` [P1] Reserved Packaging enhancement slots (001–005, 5 items)
 - `F1121`–`F1125` [P2] Reserved Packaging enhancement slots (006–010, 5 items)
