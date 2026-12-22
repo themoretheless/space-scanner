@@ -17,7 +17,10 @@ pub(crate) fn run_cmd_bounded(
     timeout: Duration,
 ) -> std::io::Result<Output> {
     use std::io::{self, Read};
-    use std::os::{fd::OwnedFd, unix::net::UnixStream};
+    use std::os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::net::UnixStream,
+    };
     // A descendant may keep the descriptors open indefinitely after the
     // immediate child exits. Drain both streams without waiting for EOF.
     fn channel() -> io::Result<(UnixStream, Stdio)> {
@@ -25,9 +28,22 @@ pub(crate) fn run_cmd_bounded(
         read.set_nonblocking(true)?;
         Ok((read, Stdio::from(OwnedFd::from(write))))
     }
-    fn drain(pipe: &mut UnixStream, buf: &mut Vec<u8>) -> io::Result<usize> {
+    fn drain(
+        pipe: &mut UnixStream,
+        poll_fd: &mut libc::pollfd,
+        buf: &mut Vec<u8>,
+    ) -> io::Result<usize> {
+        if poll_fd.fd < 0 {
+            return Ok(0);
+        }
         let mut chunk = [0; 16384];
         match pipe.read(&mut chunk) {
+            Ok(0) => {
+                // EOF stays readable. Stop polling this stream while the other
+                // one is active or the child is still finishing.
+                poll_fd.fd = -1;
+                Ok(0)
+            }
             Ok(n) => {
                 buf.extend_from_slice(&chunk[..n]);
                 Ok(n)
@@ -49,6 +65,11 @@ pub(crate) fn run_cmd_bounded(
     let deadline = Instant::now() + timeout;
     let (mut out_pipe, out) = channel()?;
     let (mut err_pipe, err) = channel()?;
+    let mut readers = [&out_pipe, &err_pipe].map(|pipe| libc::pollfd {
+        fd: pipe.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    });
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
@@ -62,7 +83,8 @@ pub(crate) fn run_cmd_bounded(
                 return Err(expired());
             }
             let status = child.try_wait()?;
-            let bytes = drain(&mut out_pipe, &mut stdout)? + drain(&mut err_pipe, &mut stderr)?;
+            let bytes = drain(&mut out_pipe, &mut readers[0], &mut stdout)?
+                + drain(&mut err_pipe, &mut readers[1], &mut stderr)?;
             if bytes != 0 {
                 continue;
             }
@@ -73,11 +95,26 @@ pub(crate) fn run_cmd_bounded(
                     stderr,
                 });
             }
-            std::thread::sleep(
-                deadline
-                    .saturating_duration_since(Instant::now())
-                    .min(Duration::from_millis(15)),
-            );
+            // Wake on either writer instead of sleeping once per socket buffer.
+            // Still check child exit regularly if a descendant inherited a writer.
+            let wait = deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(15));
+            // SAFETY: readers is a writable array of two pollfd entries. The
+            // streams own the descriptors for this call. poll ignores -1.
+            let ready = unsafe {
+                libc::poll(
+                    readers.as_mut_ptr(),
+                    readers.len() as libc::nfds_t,
+                    wait.as_millis() as libc::c_int,
+                )
+            };
+            if ready < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() != io::ErrorKind::Interrupted {
+                    return Err(err);
+                }
+            }
         }
     })();
     if result.is_err() {
@@ -523,6 +560,24 @@ mod tests {
         assert_eq!(o.stdout.len(), 384 * 1024);
         assert_eq!(o.stderr.len(), 512 * 1024);
         assert_eq!(o.status.code(), Some(7));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn volume_command_keeps_draining_after_stdout_closes() {
+        let output = run_cmd_bounded(
+            "/bin/sh",
+            &[
+                "-c",
+                "printf ready; exec 1>&-; /bin/dd if=/dev/zero bs=1024 count=8192 >&2 2>/dev/null; exit 11",
+            ],
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(output.stdout, b"ready");
+        assert_eq!(output.stderr.len(), 8 * 1024 * 1024);
+        assert!(output.stderr.iter().all(|&b| b == 0));
+        assert_eq!(output.status.code(), Some(11));
     }
 
     #[test]
