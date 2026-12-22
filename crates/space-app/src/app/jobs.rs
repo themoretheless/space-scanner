@@ -93,7 +93,7 @@ impl SpaceApp {
         }
         let quick = self.junk.loading || self.downloads.loading;
         let folder = self.scan.is_some() || self.jobs.folder.is_some();
-        if quick && (self.mode == Mode::Clean || !folder) {
+        if quick && (matches!(self.mode, Mode::Home | Mode::Clean) || !folder) {
             self.cancel_quick();
         } else if folder {
             self.cancel_folder();

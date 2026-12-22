@@ -343,7 +343,7 @@ impl SpaceApp {
         let mode = if pending_open.is_some() {
             Mode::Explore
         } else {
-            Mode::Clean
+            Mode::Home
         };
 
         let mut app = Self {
@@ -452,7 +452,7 @@ impl SpaceApp {
             #[cfg(target_os = "macos")]
             active_share_picker: None,
         };
-        if app.mode == Mode::Clean {
+        if matches!(app.mode, Mode::Home | Mode::Clean) {
             app.start_quick_clean_scan();
         }
         app
@@ -648,7 +648,7 @@ impl SpaceApp {
                     Shortcut::Rescan if idle && in_explore => self.rescan_current(),
                     Shortcut::Rescan
                         if idle
-                            && self.mode == Mode::Clean
+                            && matches!(self.mode, Mode::Home | Mode::Clean)
                             && !self.junk.loading
                             && !self.downloads.loading =>
                     {

@@ -12,6 +12,7 @@ mod cleanup;
 mod dialogs;
 mod export_ui;
 mod filters;
+mod home;
 mod insights;
 mod panels;
 pub(super) use panels::Pane;
@@ -59,6 +60,7 @@ impl SpaceApp {
         self.first_run_access_tip(ctx);
         self.basket_bar(ctx, density);
         match self.mode {
+            Mode::Home => self.home_page(ctx, density),
             Mode::Clean => self.cleanup_page(ctx, density),
             Mode::Explore => self.usage_page(ctx, density),
         }

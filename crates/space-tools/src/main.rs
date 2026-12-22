@@ -881,6 +881,7 @@ fn info_plist(version: &str, has_icon: bool) -> String {
 <key>CFBundleURLSchemes</key><array><string>space-scanner</string></array>
 </dict></array>
 <key>NSUserActivityTypes</key><array>
+<string>com.themoretheless.space-scanner.home</string>
 <string>com.themoretheless.space-scanner.quick-clean</string>
 <string>com.themoretheless.space-scanner.folders</string>
 </array>

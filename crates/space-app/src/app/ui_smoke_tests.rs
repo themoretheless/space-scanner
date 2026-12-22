@@ -4108,3 +4108,69 @@ fn quick_clean_only_paints_capacity_for_the_home_mount() {
         );
     }
 }
+
+#[test]
+fn startup_opens_overview_and_it_paints_capacity_and_largest_folders() {
+    let _ui = UI_GLOBALS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _restore = RestoreUiGlobals {
+        lang: i18n::get(),
+        high_contrast: theme::high_contrast(),
+        skin: theme::skin(),
+    };
+    let app = SpaceApp::prepare(AppSettings::default(), Default::default(), None);
+    assert!(matches!(app.mode, Mode::Home));
+    drop(app);
+
+    let (home, _) = crate::downloads::user_folders().unwrap();
+    for (width, height) in [(1280., 800.), (640., 480.)] {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+        for lang in [Lang::En, Lang::Ru] {
+            i18n::set(lang);
+            let mut app = SpaceApp::test_instance(synthetic_tree());
+            app.mode = Mode::Home;
+            app.volumes_loading = false;
+            app.volumes = vec![VolumeInfo {
+                name: "Profile SSD".into(),
+                mount: home.clone(),
+                network: false,
+                external: false,
+                total: 100 << 20,
+                available: 25 << 20,
+                apfs_consumed: None,
+                offline: false,
+                snapshot_count: 0,
+            }];
+            let ctx = egui::Context::default();
+            step_ui(&ctx, &mut app, width, height);
+            let frame = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| app.ui(ctx),
+            );
+            label_center(
+                &frame,
+                &crate::tr!(
+                    "{} free of {}",
+                    i18n::bytes(25 << 20),
+                    i18n::bytes(100 << 20)
+                ),
+                screen,
+            );
+            label_center(&frame, "See what takes space", screen);
+            // At the minimum size the cards stack and the third scrolls below the fold.
+            if width > 1000. {
+                label_center(&frame, "LARGEST FOLDERS", screen);
+                label_center(&frame, "/tmp/space-smoke-fixture", screen);
+            }
+            // Nothing safe was found, so no "Free …" button promises space.
+            let button = crate::tr!("Free {}", i18n::bytes(0));
+            for shape in &frame.shapes {
+                if let egui::Shape::Text(text) = &shape.shape {
+                    assert_ne!(text.galley.text(), button);
+                }
+            }
+        }
+    }
+}

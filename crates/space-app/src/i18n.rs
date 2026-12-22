@@ -530,6 +530,7 @@ mod tests {
             include_str!("app/ui/usage.rs"),
             include_str!("app/ui/start_skins.rs"),
             include_str!("app/ui/cleanup.rs"),
+            include_str!("app/ui/home.rs"),
             include_str!("app/ui/dialogs.rs"),
             include_str!("app/ui/export_ui.rs"),
             include_str!("app.rs"),

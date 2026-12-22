@@ -109,7 +109,7 @@ impl SpaceApp {
         if self.scan.is_some()
             || self.jobs.folder.is_some()
             || self.tm_cleaning
-            || (self.mode != Mode::Clean && (self.junk.loading || self.downloads.loading))
+            || (self.mode == Mode::Explore && (self.junk.loading || self.downloads.loading))
         {
             egui::TopBottomPanel::top("scan_progress_bar")
                 .frame(
@@ -198,6 +198,12 @@ impl SpaceApp {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for (mode, icon, label, hint) in [
+                    (
+                        Mode::Home,
+                        Icon::Home,
+                        "Overview",
+                        "How full the disk is and what can be freed",
+                    ),
                     (
                         Mode::Clean,
                         Icon::Cleanup,
@@ -310,7 +316,7 @@ impl SpaceApp {
         if let Some(token) = &self.jobs.snapshots {
             crate::app::jobs::stop_button(ui, token);
         }
-        if self.mode != Mode::Clean
+        if self.mode == Mode::Explore
             && (self.junk.loading || self.downloads.loading)
             && ui.add(secondary("Stop quick clean")).clicked()
         {
@@ -427,7 +433,7 @@ impl SpaceApp {
             }
             let idle = self.scan.is_none() && !self.busy;
             let can_rescan = match self.mode {
-                Mode::Clean => idle && !self.junk.loading && !self.downloads.loading,
+                Mode::Home | Mode::Clean => idle && !self.junk.loading && !self.downloads.loading,
                 Mode::Explore => self.tree.is_some() && idle,
             };
             if ui
@@ -439,7 +445,7 @@ impl SpaceApp {
                 .clicked()
             {
                 match self.mode {
-                    Mode::Clean => self.start_quick_clean_scan(),
+                    Mode::Home | Mode::Clean => self.start_quick_clean_scan(),
                     Mode::Explore => self.rescan_current(),
                 }
                 ui.close_menu();
