@@ -3939,3 +3939,101 @@ fn roadmap_done_checks() {
         "F1090 must be marked [P1 · DONE]"
     );
 }
+
+#[test]
+fn cleanup_updates_live_totals_without_reannouncing_unrelated_scans() {
+    let _ui = UI_GLOBALS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _restore = RestoreUiGlobals {
+        lang: i18n::get(),
+        high_contrast: theme::high_contrast(),
+        skin: theme::skin(),
+    };
+    for lang in [Lang::En, Lang::Ru] {
+        i18n::set(lang);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut tree = synthetic_tree();
+        tree.skipped_errors = 1;
+        let path = tree.fs_path(NodeId(2));
+        let mut app = SpaceApp::test_instance(tree);
+        app.show_largest = false;
+        app.volumes_loading = true;
+        app.volume_deadline = Some(Instant::now() + std::time::Duration::from_secs(60));
+        app.bg_tx
+            .send(BgMsg::CacheResult {
+                stop: Default::default(),
+                path: app.tree.as_ref().unwrap().root_fs_path(),
+                loaded: Some((app.tree.clone().unwrap(), false, false)),
+            })
+            .unwrap();
+        app.bg_tx
+            .send(BgMsg::JunkScanDone {
+                gen: app.junk_scan_gen,
+                result: Ok(space_clean::ScanReport {
+                    findings: vec![space_clean::Finding {
+                        rule_id: "cache.fixture".into(),
+                        category: "cache".into(),
+                        risk: "low".into(),
+                        path: path.clone(),
+                        bytes: 8192,
+                        is_dir: false,
+                        report_only: false,
+                        root: path.parent().map(PathBuf::from),
+                        min_age_days: 0,
+                        modified_unix: None,
+                    }],
+                    total_bytes: 8192,
+                    rules_matched: 1,
+                    rules_scanned: 1,
+                    skipped_roots: vec!["denied".into()],
+                }),
+            })
+            .unwrap();
+        app.poll_bg(&ctx);
+        let before = live_messages(&ctx, &mut app);
+        let skipped = crate::tr!(" · {} skipped", 1);
+        let summaries: Vec<_> = before
+            .iter()
+            .filter(|(_, v)| v.ends_with(&skipped))
+            .collect();
+        assert_eq!(summaries.len(), 2);
+        let remove = |app: &mut SpaceApp, path: PathBuf| {
+            let outcome = TrashOutcome {
+                already_gone: 0,
+                #[cfg(target_os = "macos")]
+                receipts: vec![],
+                deleted_paths: vec![path],
+                processed_bytes: 8192,
+                freed_bytes: 0,
+                method: space_clean::DeleteMethod::Trash,
+                errors: vec![],
+            };
+            let summary = outcome.summary();
+            app.bg_tx.send(BgMsg::DeleteDone(Ok(outcome))).unwrap();
+            app.poll_bg(&ctx);
+            assert_eq!(app.status, summary);
+        };
+        remove(&mut app, path.with_file_name("outside"));
+        assert_eq!(before, live_messages(&ctx, &mut app));
+        remove(&mut app, path);
+        let after = live_messages(&ctx, &mut app);
+        assert_eq!(app.tree.as_ref().unwrap().item_count, 5);
+        assert_eq!(app.junk.report().unwrap().findings.len(), 0);
+        for old in summaries {
+            assert!(!after.contains(old), "stale live message: {}", old.1);
+            assert!(after
+                .iter()
+                .any(|(id, value)| *id == old.0 && value.ends_with(&skipped)));
+        }
+        let cached = crate::tr!("Loaded cache · {} items · {}", 5, i18n::bytes(4096));
+        let clean = crate::tr!(
+            "Junk · {} · {}",
+            i18n::bytes(0),
+            crate::widgets::count_noun(0, "item")
+        );
+        for summary in [cached, clean] {
+            assert!(after.iter().any(|(_, v)| v.contains(&summary)), "{after:?}");
+        }
+        assert_eq!(after, live_messages(&ctx, &mut app));
+    }
+}

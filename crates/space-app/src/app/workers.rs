@@ -4,7 +4,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use space_core::{rescan_subtree_cancellable, NodeId, ScanEvent, SizeMode};
+use space_core::{rescan_subtree_cancellable, NodeId, ScanEvent, SizeMode, SpaceTree};
 
 use crate::downloads;
 use crate::largest_files::{InsightData, LargestRow};
@@ -31,6 +31,63 @@ fn update_progress(tx: &crossbeam_channel::Sender<BgMsg>, event: BgMsg) {
     if tx.len() < 32 {
         let _ = tx.try_send(event);
     }
+}
+
+fn cache_summary(tree: &SpaceTree, mode: SizeMode, stale: bool, offline: bool) -> String {
+    if offline {
+        crate::tr!(
+            "Offline disk · cached {} items · {}",
+            tree.item_count,
+            crate::i18n::bytes(tree.total_size_mode(mode))
+        )
+    } else if stale {
+        crate::tr!(
+            "Cached index (stale) · {} items · {} — Rescan recommended",
+            tree.item_count,
+            crate::i18n::bytes(tree.total_size_mode(mode))
+        )
+    } else {
+        crate::tr!(
+            "Loaded cache · {} items · {}",
+            tree.item_count,
+            crate::i18n::bytes(tree.total_size_mode(mode))
+        )
+    }
+}
+
+fn index_summary(tree: &SpaceTree, mode: SizeMode) -> String {
+    let skip = tree.skipped_errors;
+    let hl = tree.hardlinks_deduped;
+    crate::tr!(
+        "Indexed {} items · {}{}{}",
+        tree.item_count,
+        crate::i18n::bytes(tree.total_size_mode(mode)),
+        if skip > 0 {
+            crate::tr!(" · {} skipped", skip)
+        } else {
+            String::new()
+        },
+        if hl > 0 {
+            crate::tr!(" · {} hardlinks deduped", hl)
+        } else {
+            String::new()
+        }
+    )
+}
+
+fn junk_summary(report: &space_clean::ScanReport) -> String {
+    crate::tr!(
+        "Junk · {} · {}",
+        crate::i18n::bytes(report.total_bytes),
+        crate::widgets::count_noun(report.findings.len(), "item")
+    )
+}
+
+fn with_skipped(mut message: String, skipped: u64) -> String {
+    if skipped > 0 {
+        message.push_str(&crate::tr!(" · {} skipped", skipped));
+    }
+    message
 }
 
 impl TrashOutcome {
@@ -183,34 +240,9 @@ impl SpaceApp {
                             self.cache_offline = offline;
                             self.from_cache = true;
                             self.skipped_expanded = false;
-                            self.status = if offline {
-                                crate::tr!(
-                                    "Offline disk · cached {} items · {}",
-                                    tree.item_count,
-                                    crate::i18n::bytes(tree.total_size_mode(self.size_mode))
-                                )
-                            } else if stale {
-                                crate::tr!(
-                                    "Cached index (stale) · {} items · {} — Rescan recommended",
-                                    tree.item_count,
-                                    crate::i18n::bytes(tree.total_size_mode(self.size_mode))
-                                )
-                            } else {
-                                crate::tr!(
-                                    "Loaded cache · {} items · {}",
-                                    tree.item_count,
-                                    crate::i18n::bytes(tree.total_size_mode(self.size_mode))
-                                )
-                            };
-                            self.announcements.scan = Some(if tree.skipped_errors > 0 {
-                                format!(
-                                    "{}{}",
-                                    self.status,
-                                    crate::tr!(" · {} skipped", tree.skipped_errors)
-                                )
-                            } else {
-                                self.status.clone()
-                            });
+                            self.status = cache_summary(&tree, self.size_mode, stale, offline);
+                            self.announcements.scan =
+                                Some(with_skipped(self.status.clone(), tree.skipped_errors));
                             self.caches.invalidate_all();
                             self.tree = Some(tree);
                             self.progress = None;
@@ -283,11 +315,35 @@ impl SpaceApp {
                     {
                         self.recovery.items = outcome.receipts.into();
                     }
+                    // The live regions outlast the scan. Keep the visible cleanup result in
+                    // status and only update summaries whose underlying rows changed.
+                    let previous_report = self.junk.report_version();
                     self.junk.remove_paths(&outcome.deleted_paths);
+                    if self.junk.report_version() != previous_report {
+                        self.announcements.quick_clean = self.junk.report().map(|report| {
+                            with_skipped(junk_summary(report), report.skipped_roots.len() as u64)
+                        });
+                    }
                     self.downloads.remove_paths(&outcome.deleted_paths);
                     if let Some(tree_arc) = &mut self.tree {
                         let tree_mut = Arc::make_mut(tree_arc);
+                        let previous_count = tree_mut.item_count;
                         prune_deleted_from_tree(tree_mut, &outcome.deleted_paths);
+                        if tree_mut.item_count != previous_count {
+                            self.announcements.scan = Some(if self.from_cache {
+                                with_skipped(
+                                    cache_summary(
+                                        tree_mut,
+                                        self.size_mode,
+                                        self.cache_stale,
+                                        self.cache_offline,
+                                    ),
+                                    tree_mut.skipped_errors,
+                                )
+                            } else {
+                                index_summary(tree_mut, self.size_mode)
+                            });
+                        }
                         while !is_live_node(tree_mut, self.focus) {
                             let Some(parent) = tree_mut.try_node(self.focus).and_then(|n| n.parent)
                             else {
@@ -391,23 +447,14 @@ impl SpaceApp {
                 } => {
                     if gen == self.junk_scan_gen {
                         self.jobs.junk = None;
-                        let skipped = report.skipped_roots.len();
                         self.junk.set_report(report);
-                        self.status = crate::tr!(
-                            "Junk · {} · {}",
-                            crate::i18n::bytes(
-                                self.junk.report().map(|r| r.total_bytes).unwrap_or(0)
-                            ),
-                            crate::widgets::count_noun(
-                                self.junk.report().map(|r| r.findings.len()).unwrap_or(0),
-                                "item"
-                            )
-                        );
-                        let mut message = crate::tr!("Quick clean finished · {}", self.status);
-                        if skipped > 0 {
-                            message.push_str(&crate::tr!(" · {} skipped", skipped));
+                        if let Some(report) = self.junk.report() {
+                            self.status = junk_summary(report);
+                            self.announcements.quick_clean = Some(with_skipped(
+                                crate::tr!("Quick clean finished · {}", self.status),
+                                report.skipped_roots.len() as u64,
+                            ));
                         }
-                        self.announcements.quick_clean = Some(message);
                     }
                 }
                 BgMsg::JunkScanDone {
@@ -711,23 +758,7 @@ impl SpaceApp {
             if self.size_mode != SizeMode::OnDisk {
                 tree.sort_children_by(self.size_mode);
             }
-            let skip = tree.skipped_errors;
-            let hl = tree.hardlinks_deduped;
-            self.status = crate::tr!(
-                "Indexed {} items · {}{}{}",
-                tree.item_count,
-                crate::i18n::bytes(tree.total_size_mode(self.size_mode)),
-                if skip > 0 {
-                    crate::tr!(" · {} skipped", skip)
-                } else {
-                    String::new()
-                },
-                if hl > 0 {
-                    crate::tr!(" · {} hardlinks deduped", hl)
-                } else {
-                    String::new()
-                }
-            );
+            self.status = index_summary(&tree, self.size_mode);
             self.announcements.scan = Some(crate::tr!("Scan finished · {}", self.status));
             self.focus = crate::locations::restore(&self.settings, &tree, &self.volumes);
             self.review.clear();

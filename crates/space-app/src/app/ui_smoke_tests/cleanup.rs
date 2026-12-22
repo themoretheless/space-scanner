@@ -90,6 +90,20 @@ fn rendered_cleanup_confirms_cancels_restores_and_rescans() {
     assert!(!trash.exists(), "{}", app.status);
     assert_eq!(app.basket_len(), 0);
     assert!(app.tree.as_ref().unwrap().find_path(&trash).is_none());
+    let tree = app.tree.as_ref().unwrap();
+    let current = crate::tr!(
+        "Indexed {} items · {}",
+        tree.item_count,
+        i18n::bytes(tree.total_size_mode(app.size_mode))
+    );
+    let updates = live_messages(&ctx, &mut app);
+    assert!(
+        updates.iter().any(|(_, message)| message == &current),
+        "{updates:?}"
+    );
+    assert!(updates
+        .iter()
+        .all(|(_, message)| !message.starts_with("Scan finished · ")));
     assert!(matches!(&*app.recovery.items, [Some(_)]));
     let moved = PathBuf::from(reference.filePathURL().unwrap().path().unwrap().to_string());
     assert!(moved.parent().unwrap().ends_with(".Trash"));
