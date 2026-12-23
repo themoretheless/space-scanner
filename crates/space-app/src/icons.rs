@@ -21,6 +21,7 @@ pub enum Icon {
     ChevronDown,
     Check,
     Lock,
+    Search,
 }
 
 /// Draw `icon` filling `rect` (a square) with a 1.7-unit stroke.
@@ -47,6 +48,10 @@ pub fn paint(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
             line(&[(5., 16.), (3., 16.), (3., 3.), (15., 3.), (15., 5.)]);
         }
 
+        Icon::Search => {
+            painter.circle_stroke(p(10.5, 10.5), 6.5 * unit, stroke);
+            line(&[(15.5, 15.5), (20.5, 20.5)]);
+        }
         Icon::Scan => {
             painter.circle_stroke(p(12.0, 12.0), 8.0 * unit, stroke);
             painter.circle_stroke(p(12.0, 12.0), 3.0 * unit, stroke);

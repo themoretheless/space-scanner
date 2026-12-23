@@ -135,6 +135,10 @@ impl AppCaches {
         })
     }
 
+    pub(super) fn tree_epoch(&self) -> u64 {
+        self.tree_epoch.get()
+    }
+
     pub(super) fn bump_tree_epoch(&self) {
         self.tree_epoch.set(self.tree_epoch.get().wrapping_add(1));
     }
@@ -354,15 +358,7 @@ fn compute_basket_items(
     items.extend(
         junk.selected_findings()
             .into_iter()
-            .map(|finding| BasketItem {
-                path: finding.path,
-                bytes: finding.bytes,
-                is_dir: finding.is_dir,
-                origin: super::BasketOrigin::QuickClean {
-                    root: finding.root,
-                    min_age_days: finding.min_age_days,
-                },
-            }),
+            .map(|finding| super::SpaceApp::basket_item_from_finding(&finding)),
     );
     if let Some(tree) = tree {
         let mut live = live_nodes(tree, review.len());

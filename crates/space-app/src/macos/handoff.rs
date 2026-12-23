@@ -4,11 +4,13 @@ use crate::Mode;
 use objc2::{rc::Retained, AnyThread};
 use objc2_foundation::{NSString, NSUserActivity};
 
+const HOME: &str = "com.themoretheless.space-scanner.home";
 const CLEAN: &str = "com.themoretheless.space-scanner.quick-clean";
 const FOLDERS: &str = "com.themoretheless.space-scanner.folders";
 
 pub fn prepare(screen: Mode) -> Retained<NSUserActivity> {
     let kind = match screen {
+        Mode::Home => HOME,
         Mode::Clean => CLEAN,
         Mode::Explore => FOLDERS,
     };
@@ -31,6 +33,7 @@ pub fn screen(activity: &NSUserActivity) -> Option<Mode> {
         return None;
     }
     match activity.activityType().to_string().as_str() {
+        HOME => Some(Mode::Home),
         CLEAN => Some(Mode::Clean),
         FOLDERS => Some(Mode::Explore),
         _ => None,
@@ -40,7 +43,7 @@ pub fn screen(activity: &NSUserActivity) -> Option<Mode> {
 #[test]
 fn handoff_accepts_only_screens_without_user_data() {
     use objc2_foundation::NSURL;
-    for mode in [Mode::Clean, Mode::Explore] {
+    for mode in [Mode::Home, Mode::Clean, Mode::Explore] {
         let activity = prepare(mode);
         assert_eq!(screen(&activity), Some(mode));
         assert!(activity.title().is_none() && activity.userInfo().is_none_or(|d| d.count() == 0));

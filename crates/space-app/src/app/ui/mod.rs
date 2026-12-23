@@ -12,8 +12,12 @@ mod cleanup;
 mod dialogs;
 mod export_ui;
 mod filters;
+mod home;
 mod insights;
+mod palette;
 mod panels;
+mod review;
+pub(super) use palette::Palette;
 pub(super) use panels::Pane;
 mod scan;
 mod shell;
@@ -59,11 +63,18 @@ impl SpaceApp {
         self.first_run_access_tip(ctx);
         self.basket_bar(ctx, density);
         match self.mode {
+            Mode::Home => self.home_page(ctx, density),
             Mode::Clean => self.cleanup_page(ctx, density),
             Mode::Explore => self.usage_page(ctx, density),
         }
         self.announce_changes(ctx);
         self.error_toast(ctx);
+        if self.palette.is_none() && ctx.memory(|m| m.top_modal_layer().is_none()) {
+            if let Some(id) = self.return_focus.take() {
+                ctx.memory_mut(|m| m.request_focus(id));
+                ctx.request_repaint();
+            }
+        }
         if let Some(pane) = target {
             // Apply after egui has advanced its automatic widget focus.
             ctx.memory_mut(|m| m.request_focus(pane.id()));

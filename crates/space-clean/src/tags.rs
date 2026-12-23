@@ -1,8 +1,9 @@
 //! Rule tags: explicit YAML tags + inferred labels for filtering / bulk prefs.
 
 use crate::rules::{Platform, Risk, Rule};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 /// Normalize a tag to kebab-case lowercase.
 pub fn normalize_tag(raw: &str) -> String {
@@ -16,6 +17,65 @@ pub fn normalize_tag(raw: &str) -> String {
         .filter(|p| !p.is_empty())
         .collect::<Vec<_>>()
         .join("-")
+}
+
+/// An immutable tag list. Rules made from the same template carry the same tags, so
+/// loaders share one allocation between them; the full catalog repeats 22M tags.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct TagList(Arc<[String]>);
+
+impl std::ops::Deref for TagList {
+    type Target = [String];
+    fn deref(&self) -> &[String] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for TagList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl From<Vec<String>> for TagList {
+    fn from(tags: Vec<String>) -> Self {
+        Self(tags.into())
+    }
+}
+
+impl<'a> IntoIterator for &'a TagList {
+    type Item = &'a String;
+    type IntoIter = std::slice::Iter<'a, String>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl Serialize for TagList {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for TagList {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Vec::<String>::deserialize(deserializer).map(Self::from)
+    }
+}
+
+/// Reuses equal [`TagList`]s while decoding.
+#[derive(Default)]
+pub(crate) struct TagInterner<'a>(HashMap<Vec<&'a str>, TagList>);
+
+impl<'a> TagInterner<'a> {
+    pub(crate) fn list(&mut self, tags: Vec<&'a str>) -> TagList {
+        if let Some(list) = self.0.get(&tags) {
+            return list.clone();
+        }
+        let list = TagList(tags.iter().map(|tag| (*tag).to_owned()).collect());
+        self.0.insert(tags, list.clone());
+        list
+    }
 }
 
 /// Tags written in YAML, normalized: everything in `tags` that was not inferred.
@@ -251,8 +311,8 @@ pub fn enrich_rule_tags(rule: &mut Rule) {
     let inferred = infer_tags(rule);
     let mut effective: BTreeSet<String> = explicit.into_iter().collect();
     effective.extend(inferred.iter().cloned());
-    rule.inferred_tags = inferred;
-    rule.tags = effective.into_iter().collect();
+    rule.inferred_tags = inferred.into();
+    rule.tags = effective.into_iter().collect::<Vec<_>>().into();
 }
 
 #[cfg(test)]
@@ -279,8 +339,8 @@ mod tests {
             max_depth: 6,
             delete_mode: DeleteMode::Contents,
             report_only: false,
-            tags: vec![],
-            inferred_tags: vec![],
+            tags: TagList::default(),
+            inferred_tags: TagList::default(),
         }
     }
 
@@ -365,7 +425,7 @@ mod tests {
     #[test]
     fn enrichment_keeps_inferred_tags_separate_and_is_idempotent() {
         let mut rule = sample();
-        rule.tags = vec!["Custom Tag".into(), "discord".into()];
+        rule.tags = vec!["Custom Tag".into(), "discord".into()].into();
         enrich_rule_tags(&mut rule);
         assert!(rule.tags.iter().any(|t| t == "custom-tag"));
         assert!(rule.tags.iter().any(|t| t == "discord"));

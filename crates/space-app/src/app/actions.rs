@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -632,6 +633,7 @@ impl SpaceApp {
             || self.show_about
             || self.show_shortcuts
             || self.show_goto
+            || self.palette.is_some()
             || self.rules.open
             || self.show_tm_panel
     }
@@ -737,14 +739,14 @@ impl SpaceApp {
         })
     }
 
-    pub(crate) fn remove_from_basket(&mut self, path: &std::path::Path) {
-        let slice = [path.to_path_buf()];
-        self.junk.exclude_paths(&slice);
-        self.downloads.exclude_paths(&slice);
+    fn remove_from_basket(&mut self, paths: &[PathBuf]) {
+        self.junk.exclude_paths(paths);
+        self.downloads.exclude_paths(paths);
         if let Some(tree) = &self.tree {
+            let removed: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+            let inside = |path: &Path| path.ancestors().any(|dir| removed.contains(dir));
             self.review.retain(|&id| {
-                !tree.fs_path(id).starts_with(path)
-                    && !std::path::Path::new(&tree.path_string(id)).starts_with(path)
+                !inside(&tree.fs_path(id)) && !inside(Path::new(&tree.path_string(id)))
             });
         }
     }
@@ -801,24 +803,8 @@ impl SpaceApp {
             self.mode = Mode::Clean;
             self.downloads.open = true;
             self.downloads.jump = crate::widgets::RowJump::to(index);
-        } else if let Some((id, parent)) = target {
-            self.mode = Mode::Explore;
-            self.choosing_target = false;
-            self.show_largest = false;
-            self.compact_map = false;
-            self.navigate(parent, true);
-            if self.filter_edited_at.is_some() {
-                self.commit_filter_text();
-            }
-            if self
-                .tree
-                .as_ref()
-                .is_some_and(|tree| !self.filter.matches_node(tree.node(id), self.size_mode))
-            {
-                self.reset_filters();
-            }
-            self.select_single(id);
-            self.tree_scroll = Some(id);
+        } else if let Some((id, _)) = target {
+            self.show_node_in_folders(id);
         } else {
             self.show_error(crate::i18n::t("This row is no longer in the scan.").to_owned());
             return;
@@ -826,11 +812,41 @@ impl SpaceApp {
         self.status = crate::tr!("Selected {}", path.display());
     }
 
+    /// Open the parent in Folders with the entry selected, dropping a filter that hides it.
+    pub(super) fn show_node_in_folders(&mut self, id: NodeId) {
+        let Some(parent) = self
+            .tree
+            .as_ref()
+            .and_then(|tree| tree.try_node(id))
+            .and_then(|node| node.parent)
+        else {
+            return;
+        };
+        self.mode = Mode::Explore;
+        self.choosing_target = false;
+        self.show_largest = false;
+        self.compact_map = false;
+        self.navigate(parent, true);
+        if self.filter_edited_at.is_some() {
+            self.commit_filter_text();
+        }
+        if self
+            .tree
+            .as_ref()
+            .is_some_and(|tree| !self.filter.matches_node(tree.node(id), self.size_mode))
+        {
+            self.reset_filters();
+        }
+        self.select_single(id);
+        self.tree_scroll = Some(id);
+    }
+
     pub(crate) fn set_review_order(&mut self, by_path: bool) {
         if self.delete_source.by_path == by_path {
             return;
         }
         self.delete_source.by_path = by_path;
+        self.delete_source.regroup();
         if by_path {
             self.delete_source.items.sort_by(|a, b| a.path.cmp(&b.path));
         } else {
@@ -844,28 +860,34 @@ impl SpaceApp {
         &self.delete_source.items
     }
 
-    pub(crate) fn remove_from_active_delete(&mut self, path: &std::path::Path) {
-        self.delete_source.items.retain(|item| item.path != path);
+    pub(crate) fn remove_from_active_delete(&mut self, paths: &[PathBuf]) {
+        let removed: HashSet<&PathBuf> = paths.iter().collect();
+        self.delete_source
+            .items
+            .retain(|item| !removed.contains(&item.path));
+        self.delete_source.regroup();
         if !self.is_direct_delete() {
-            self.remove_from_basket(path);
+            self.remove_from_basket(paths);
         }
     }
 
     pub(super) fn selected_deletable_nodes(&self) -> Vec<NodeId> {
-        let Some(tree) = &self.tree else {
-            return Vec::new();
-        };
-        let mut live = live_nodes(tree, self.selected_set.len());
-        self.selected
-            .into_iter()
-            .chain(
-                self.selected_set
-                    .iter()
-                    .copied()
-                    .filter(|&id| Some(id) != self.selected),
-            )
-            .filter(move |&id| tree.can_review(id) && live(id))
-            .collect()
+        self.deletable_selection().collect()
+    }
+
+    pub(super) fn deletable_selection(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.tree.iter().flat_map(|tree| {
+            let mut live = live_nodes(tree, self.selected_set.len());
+            self.selected
+                .into_iter()
+                .chain(
+                    self.selected_set
+                        .iter()
+                        .copied()
+                        .filter(|&id| Some(id) != self.selected),
+                )
+                .filter(move |&id| tree.can_review(id) && live(id))
+        })
     }
 
     fn confirm_setting_for(&self, method: space_clean::DeleteMethod) -> bool {
@@ -962,6 +984,8 @@ impl SpaceApp {
             origin: super::BasketOrigin::QuickClean {
                 root: finding.root.clone(),
                 min_age_days: finding.min_age_days,
+                category: finding.category.clone(),
+                caution: !crate::junk_panel::is_safe_finding(finding),
             },
         }
     }

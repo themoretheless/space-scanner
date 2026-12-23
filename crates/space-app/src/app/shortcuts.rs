@@ -137,6 +137,10 @@ impl Bindings {
             *self = Self::default();
         }
     }
+    /// Someone may have given ⌘K to another action before the palette existed.
+    pub(super) fn palette_key_is_free(self) -> bool {
+        !self.0.contains(&PALETTE)
+    }
     pub(super) fn label(self, action: Shortcut) -> String {
         self.0[action as usize].label()
     }
@@ -161,6 +165,36 @@ impl Bindings {
         })
     }
 }
+
+/// ⌘K without other modifiers, on any keyboard layout. Removes the events, since text
+/// fields read Ctrl+K as "delete to the end of the line". Holding the key counts once.
+pub(super) fn take_palette_key(ctx: &egui::Context) -> bool {
+    ctx.input_mut(|i| {
+        let mut pressed = false;
+        i.events.retain(|event| match event {
+            egui::Event::Key {
+                key,
+                physical_key,
+                pressed: true,
+                repeat,
+                modifiers,
+            } if modifiers.command
+                && Chord::parse(*key, *physical_key, *modifiers) == Some(PALETTE) =>
+            {
+                pressed |= !repeat;
+                false
+            }
+            _ => true,
+        });
+        pressed
+    })
+}
+
+const PALETTE: Chord = Chord {
+    key: Key::K,
+    alt: false,
+    shift: false,
+};
 
 pub(super) struct Editor {
     draft: Bindings,

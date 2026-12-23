@@ -362,7 +362,7 @@ pub fn draw(
             ))
             .changed()
         {
-            flags.apply_to_rule_prefs(&mut mgr.prefs, &mgr.pack);
+            flags.apply_to_rule_prefs(&mut mgr.prefs);
             state.dirty = true;
             state.error = save(mgr);
             action = RulesAction::PrefsChanged;
@@ -372,7 +372,7 @@ pub fn draw(
             .on_hover_text(t("Scan/clean browser history. Off by default."))
             .changed()
         {
-            flags.apply_to_rule_prefs(&mut mgr.prefs, &mgr.pack);
+            flags.apply_to_rule_prefs(&mut mgr.prefs);
             state.dirty = true;
             state.error = save(mgr);
             action = RulesAction::PrefsChanged;

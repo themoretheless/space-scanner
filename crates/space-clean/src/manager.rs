@@ -493,6 +493,17 @@ impl RuleManager {
         Ok(Self { pack, prefs })
     }
 
+    /// Only the rules for this platform, which is all the Rules window shows. Much
+    /// cheaper than [`Self::load_default`]; ids for other platforms are unknown to it.
+    pub fn load_for_host() -> Result<Self> {
+        let dirs = crate::default_rules_dirs();
+        crate::protection::set_rules_dirs(&dirs);
+        let pack = crate::scan_set::load_host_catalog(&dirs)?;
+        let mut prefs = RulePrefs::load();
+        prefs.migrate_catalog_aliases(&dirs)?;
+        Ok(Self { pack, prefs })
+    }
+
     /// Lookup tables for this catalog (built once per shared pack).
     pub fn index(&self) -> Arc<RuleIndex> {
         self.pack.index()
@@ -583,7 +594,7 @@ impl RuleManager {
             name: r.name.clone(),
             category: r.category.clone(),
             kind: r.kind.as_str().to_string(),
-            tags: r.tags.clone(),
+            tags: r.tags.to_vec(),
             risk: r.risk.as_str().to_string(),
             danger: r.risk.danger_label().to_string(),
             platform: r.platform.as_str().to_string(),

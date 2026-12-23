@@ -906,3 +906,75 @@ All 36 GUI launches returned 512 findings (2 MiB) and eight downloads
 (9,830,400 bytes) using 1,964 rules. Four separate untimed item reports
 on the earlier image matched the [per-file digest](#replication-after-platform-checks),
 including the checked findings and unchecked downloads.
+
+## Quick clean: scan set and name-first matching (December 2026)
+
+Phase timings showed that loading the catalog, not walking the disk, dominated Quick
+clean: a default scan runs 1,838 rules on Linux but decoded the whole catalog for them.
+`load_scan_set` now keeps the selected rules in a separate 1.4 MB file. Its key covers
+the source contents, parser, tag and selection code, host platform and preferences, so
+any change selects from the full catalog again. Age overrides are applied while scanning
+and are not part of the key. The Rules window still loads the full catalog.
+
+Under broad roots such as `~/.cache`, files are now matched by name before the
+protection lookup and `stat`. Files that match still go through both.
+
+Linux container, 4 cores, release build, warm cache, synthetic home with 135,000 entries:
+
+| Operation | Before | After |
+|---|---:|---:|
+| Load rules for a scan, catalog cached on disk | 3.6–3.8 s | 16–22 ms |
+| Peak memory of the profile process | 4.4 GB | 13 MB |
+| Scan, medians of three paired runs | 552–585 ms | 320–327 ms |
+
+JSON reports (73 findings, 136,884,289 bytes) were byte-identical before and after. One run
+after dropping the page cache loaded the rules in 31 ms. macOS and Windows were not measured.
+
+### First run: scan index
+
+A missing scan set used to load the whole catalog. A 3.9 MB scan index now replaces that:
+it holds the default-on rules for the platform and, per source file, the categories, tags
+and id hashes of the default-off ones. Changed preferences parse only the files that can
+hold newly enabled rules. `space-tools` writes the index into the bundle
+(`Contents/rules/_scan-index.bin`), so the first scan after an install or update does not
+parse the catalog. Its key covers every source digest and the code that reads it; an index
+that does not match is ignored and built from the sources, in the user cache.
+
+| Load rules for a scan, scan set missing | Before | After |
+|---|---:|---:|
+| App bundle, empty cache | 10.8 s, 4.4 GB | 0.11 s, 22 MB |
+| App bundle, empty cache, cold page cache (one run) | not measured | 0.34 s |
+| No bundled index (`cargo run`), empty cache | 10.8 s, 4.4 GB | 7.8 s, 225 MB |
+| Preferences changed, index present | 2.8 s, 4.4 GB | 0.04–0.3 s, 20–59 MB |
+
+Preferences that reach more than half of the files, such as turning everything on, use the
+host catalog below.
+
+### Rules window: host catalog
+
+The window shows only rules for the current platform, 519,852 of 1,539,637 on Linux, but
+loaded all of them, and then resolved every rule path one by one to see which folders exist.
+It now reads a host catalog: the platform's rules, one zstd frame per source file, decoded in
+parallel (16.5 MB, bundled next to the scan index, or built with it). Equal tag lists share
+one allocation. The folder check runs in parallel and settles missing paths with one `lstat`.
+
+| Rules window, before it can show anything | Before | After |
+|---|---:|---:|
+| App bundle, empty cache | 16.3 s, 4.4 GB | 1.4 s, 0.48 GB |
+| Later app launches | 8.6 s, 4.4 GB | 0.95 s, 0.48 GB |
+| No bundled files (`cargo run`), empty cache | 16.3 s, 4.4 GB | 8.8 s, 0.86 GB |
+
+Of that, the folder check went from 5.7 s to 0.5-0.9 s and found the same 273 rules. The
+scan and the window share one parse of the sources, whichever comes first. The CLI and MCP
+server still load the full catalog.
+
+```bash
+cargo run -p space-clean --release --example rules_window_profile
+```
+
+```bash
+cargo build -p space-clean --release --example phase_profile
+HOME=/path/to/fixture target/release/examples/phase_profile 5 report.json
+# The full catalog, as the Rules window loads it:
+PHASE_CATALOG=1 HOME=/path/to/fixture target/release/examples/phase_profile 5
+```

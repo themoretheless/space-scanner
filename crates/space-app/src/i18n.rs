@@ -355,6 +355,7 @@ fn count_in(lang: Lang, n: usize, noun: &str) -> String {
         "file" => ("файл", "файла", "файлов"),
         "small file" => ("мелкий файл", "мелких файла", "мелких файлов"),
         "folder" => ("папка", "папки", "папок"),
+        "group" => ("группа", "группы", "групп"),
         "snapshot" => ("снимок", "снимка", "снимков"),
         _ => (noun, noun, noun),
     };
@@ -540,7 +541,10 @@ mod tests {
             include_str!("app/ui/usage.rs"),
             include_str!("app/ui/start_skins.rs"),
             include_str!("app/ui/cleanup.rs"),
+            include_str!("app/ui/home.rs"),
             include_str!("app/ui/dialogs.rs"),
+            include_str!("app/ui/review.rs"),
+            include_str!("app/ui/palette.rs"),
             include_str!("app/ui/export_ui.rs"),
             include_str!("app.rs"),
             include_str!("app/actions.rs"),

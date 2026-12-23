@@ -23,7 +23,7 @@ impl SpaceApp {
         });
     }
 
-    pub(super) fn export_children_csv(&mut self) {
+    pub(in crate::app) fn export_children_csv(&mut self) {
         let Some(tree) = self.tree.clone() else {
             return;
         };
@@ -31,7 +31,7 @@ impl SpaceApp {
         self.save_text_export("folder-contents.csv", csv);
     }
 
-    pub(super) fn export_largest_csv(&mut self) {
+    pub(in crate::app) fn export_largest_csv(&mut self) {
         let Some(tree) = self.tree.clone() else {
             return;
         };
@@ -99,7 +99,7 @@ impl SpaceApp {
         }
     }
 
-    pub(super) fn export_tsv(&mut self) {
+    pub(in crate::app) fn export_tsv(&mut self) {
         let Some(tree) = self.tree.clone() else {
             return;
         };
@@ -148,7 +148,7 @@ impl SpaceApp {
         self.request_file_dialog(crate::app::FileAction::Json { tree, scope, gzip });
     }
 
-    pub(super) fn export_sunburst_svg(&mut self) {
+    pub(in crate::app) fn export_sunburst_svg(&mut self) {
         let Some(tree) = self.tree.clone() else {
             return;
         };
@@ -162,7 +162,7 @@ impl SpaceApp {
         self.save_text_export("space-rings.svg", svg);
     }
 
-    pub(super) fn export_basket_list(&mut self) {
+    pub(in crate::app) fn export_basket_list(&mut self) {
         let items = self.basket_items();
         if items.is_empty() {
             return;
@@ -251,7 +251,7 @@ impl SpaceApp {
     }
 
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub(super) fn share_report_macos(&mut self) {
+    pub(in crate::app) fn share_report_macos(&mut self) {
         let target = self
             .last_exported_file
             .as_ref()

@@ -1,3 +1,4 @@
+use crate::tags::{TagInterner, TagList};
 use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -313,11 +314,11 @@ pub struct Rule {
     /// After [`crate::tags::enrich_rule_tags`] this holds the explicit YAML tags
     /// merged with [`Rule::inferred_tags`]; YAML may leave it empty.
     #[serde(default)]
-    pub tags: Vec<String>,
+    pub tags: TagList,
     /// Tags derived from id / category / paths at load time. Kept apart from the
     /// explicit tags so a persisted catalog can re-infer instead of freezing them.
     #[serde(default)]
-    pub inferred_tags: Vec<String>,
+    pub inferred_tags: TagList,
 }
 
 impl Rule {
@@ -401,7 +402,7 @@ fn collect_rule_files(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Unique canonical rule files across all directories, in deterministic order.
-fn unique_rule_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
+pub(crate) fn unique_rule_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
     let mut seen_dirs = HashSet::new();
     let mut seen_files = HashSet::new();
     let mut files = Vec::new();
@@ -431,12 +432,12 @@ struct FileStamp {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct SourceEntry {
-    path: PathBuf,
-    digest: [u8; 32],
+pub(crate) struct SourceEntry {
+    pub(crate) path: PathBuf,
+    pub(crate) digest: [u8; 32],
 }
 
-type SourceFingerprint = Vec<SourceEntry>;
+pub(crate) type SourceFingerprint = Vec<SourceEntry>;
 
 type StampTable = HashMap<PathBuf, (FileStamp, [u8; 32])>;
 
@@ -511,7 +512,23 @@ fn file_stamp(path: &Path) -> Result<FileStamp> {
     })
 }
 
-fn source_fingerprint(dirs: &[PathBuf]) -> Result<SourceFingerprint> {
+fn file_digest(path: &Path) -> Result<[u8; 32]> {
+    let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    Ok(*blake3::hash(&bytes).as_bytes())
+}
+
+/// [`source_fingerprint`] that reads every file instead of trusting earlier stamps.
+pub(crate) fn source_fingerprint_uncached(dirs: &[PathBuf]) -> Result<SourceFingerprint> {
+    unique_rule_files(dirs)
+        .into_par_iter()
+        .map(|path| {
+            let digest = file_digest(&path)?;
+            Ok(SourceEntry { path, digest })
+        })
+        .collect()
+}
+
+pub(crate) fn source_fingerprint(dirs: &[PathBuf]) -> Result<SourceFingerprint> {
     let files = unique_rule_files(dirs);
     let stamps: Vec<FileStamp> = files
         .iter()
@@ -536,11 +553,7 @@ fn source_fingerprint(dirs: &[PathBuf]) -> Result<SourceFingerprint> {
         .collect();
     let hashed: Vec<Result<[u8; 32]>> = misses
         .par_iter()
-        .map(|&index| {
-            let bytes = fs::read(&files[index])
-                .with_context(|| format!("read {}", files[index].display()))?;
-            Ok(*blake3::hash(&bytes).as_bytes())
-        })
+        .map(|&index| file_digest(&files[index]))
         .collect();
     for (index, digest) in misses.iter().zip(hashed) {
         table.insert(files[*index].clone(), (stamps[*index].clone(), digest?));
@@ -562,7 +575,9 @@ fn source_fingerprint(dirs: &[PathBuf]) -> Result<SourceFingerprint> {
 
 // Include parser/enrichment sources so changes to defaults or inferred tags invalidate
 // persisted catalogs even when the application version has not changed.
-fn catalog_cache_path(fingerprint: &SourceFingerprint) -> Option<(PathBuf, blake3::Hash)> {
+pub(crate) fn catalog_cache_path(
+    fingerprint: &SourceFingerprint,
+) -> Option<(PathBuf, blake3::Hash)> {
     let base = app_dirs()?;
     let mut hash = blake3::Hasher::new();
     let mut identity = blake3::Hasher::new();
@@ -615,7 +630,7 @@ struct BorrowedRulePack<'a> {
 
 /// Field order mirrors [`Rule`] exactly: bincode is positional.
 #[derive(Deserialize)]
-struct BorrowedRule<'a> {
+pub(crate) struct BorrowedRule<'a> {
     #[serde(borrow)]
     id: &'a str,
     #[serde(borrow)]
@@ -643,11 +658,36 @@ struct BorrowedRule<'a> {
     report_only: bool,
     #[serde(borrow)]
     tags: Vec<&'a str>,
-    /// The encoder stores an empty list here and keeps the indices separately; reading it
-    /// keeps the positional format aligned with [`Rule`].
-    #[allow(dead_code)]
+    /// The catalog cache stores an empty list here and keeps the indices separately.
     #[serde(borrow)]
     inferred_tags: Vec<&'a str>,
+}
+
+impl<'a> BorrowedRule<'a> {
+    pub(crate) fn into_rule(self, interner: &mut TagInterner<'a>) -> Rule {
+        let owned = |list: Vec<&str>| list.into_iter().map(str::to_owned).collect();
+        Rule {
+            id: self.id.to_owned(),
+            name: self.name.to_owned(),
+            description: self.description.to_owned(),
+            category: self.category.to_owned(),
+            platform: self.platform,
+            risk: self.risk,
+            kind: self.kind,
+            default_enabled: self.default_enabled,
+            min_age_days: self.min_age_days,
+            paths: owned(self.paths),
+            include_globs: owned(self.include_globs),
+            exclude_globs: owned(self.exclude_globs),
+            required_ancestor_globs: owned(self.required_ancestor_globs),
+            match_directories: self.match_directories,
+            max_depth: self.max_depth,
+            delete_mode: self.delete_mode,
+            report_only: self.report_only,
+            tags: interner.list(self.tags),
+            inferred_tags: interner.list(self.inferred_tags),
+        }
+    }
 }
 
 impl BorrowedCatalog<'_> {
@@ -664,36 +704,12 @@ impl BorrowedCatalog<'_> {
         let materialized: Vec<Option<Rule>> = rules
             .into_par_iter()
             .zip(inferred.into_par_iter())
-            .map(|(rule, indices)| {
-                let mut inferred_tags = Vec::with_capacity(indices.len());
-                for index in indices {
-                    inferred_tags.push((*names.get(index as usize)?).to_owned());
-                }
-                Some(Rule {
-                    id: rule.id.to_owned(),
-                    name: rule.name.to_owned(),
-                    description: rule.description.to_owned(),
-                    category: rule.category.to_owned(),
-                    platform: rule.platform,
-                    risk: rule.risk,
-                    kind: rule.kind,
-                    default_enabled: rule.default_enabled,
-                    min_age_days: rule.min_age_days,
-                    paths: rule.paths.into_iter().map(str::to_owned).collect(),
-                    include_globs: rule.include_globs.into_iter().map(str::to_owned).collect(),
-                    exclude_globs: rule.exclude_globs.into_iter().map(str::to_owned).collect(),
-                    required_ancestor_globs: rule
-                        .required_ancestor_globs
-                        .into_iter()
-                        .map(str::to_owned)
-                        .collect(),
-                    match_directories: rule.match_directories,
-                    max_depth: rule.max_depth,
-                    delete_mode: rule.delete_mode,
-                    report_only: rule.report_only,
-                    tags: rule.tags.into_iter().map(str::to_owned).collect(),
-                    inferred_tags,
-                })
+            .map_init(TagInterner::default, |interner, (mut rule, indices)| {
+                rule.inferred_tags = indices
+                    .into_iter()
+                    .map(|index| names.get(index as usize).copied())
+                    .collect::<Option<_>>()?;
+                Some(rule.into_rule(interner))
             })
             .collect();
         let rules = materialized.into_iter().collect::<Option<Vec<_>>>()?;
@@ -782,6 +798,29 @@ fn write_catalog_cache(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 const STALE_CATALOG_PRUNE_MIN_BYTES: u64 = 1_048_576;
+
+/// Remove the full catalog cache at `path` if it no longer describes these sources. The
+/// app never writes one, so after an update nothing else would free the old gigabyte.
+/// `new_sources` also removes caches of other source lists, as writing a catalog does; on
+/// every scan that would keep deleting the one the CLI uses with another directory.
+pub(crate) fn prune_stale_catalog_caches(
+    path: &Path,
+    fingerprint: &SourceFingerprint,
+    new_sources: bool,
+) {
+    use std::io::Read;
+    let Some((_, key)) = catalog_cache_path(fingerprint) else {
+        return;
+    };
+    let mut stored = [0; 32];
+    let read = fs::File::open(path).and_then(|mut file| file.read_exact(&mut stored));
+    if read.is_ok() && stored != *key.as_bytes() {
+        let _ = fs::remove_file(path);
+    }
+    if new_sources {
+        prune_superseded_catalog_caches(path);
+    }
+}
 
 fn prune_superseded_catalog_caches(current: &Path) {
     let Some(parent) = current.parent() else {
@@ -997,19 +1036,21 @@ impl RulePack {
         index
     }
 
+    /// The shared pack, if this process already holds one for these sources.
+    fn shared_if_loaded(fingerprint: &SourceFingerprint) -> Option<Arc<Self>> {
+        let cache = SHARED_PACK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (previous, pack) = cache.as_ref()?;
+        (previous == fingerprint).then(|| Arc::clone(pack))
+    }
+
     /// Share immutable catalogs while detecting edits, additions and removals.
     /// Files are re-read only when their size or mtime changed.
     pub fn load_many_shared(dirs: &[PathBuf]) -> Result<Arc<Self>> {
         let fingerprint = source_fingerprint(dirs)?;
-        {
-            let cache = SHARED_PACK
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some((previous, pack)) = cache.as_ref() {
-                if *previous == fingerprint {
-                    return Ok(Arc::clone(pack));
-                }
-            }
+        if let Some(pack) = Self::shared_if_loaded(&fingerprint) {
+            return Ok(pack);
         }
         // Parse without holding the lock so concurrent readers are not blocked.
         let disk_path = catalog_cache_path(&fingerprint);
@@ -1108,7 +1149,7 @@ impl RulePack {
     }
 }
 
-fn parse_rule_file(file: &Path) -> Result<Vec<Rule>> {
+pub(crate) fn parse_rule_file(file: &Path) -> Result<Vec<Rule>> {
     let text = fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
     let parsed: RuleFile =
         serde_yaml::from_str(&text).with_context(|| format!("parse {}", file.display()))?;
@@ -1440,7 +1481,7 @@ mod tests {
         let original = bincode::serialize(&pack).unwrap();
         let mut bare = pack.clone();
         for rule in &mut bare.rules {
-            rule.inferred_tags.clear();
+            rule.inferred_tags = Default::default();
         }
         let expected = bincode::serialize(&(
             bare,
@@ -1655,8 +1696,8 @@ mod tests {
             max_depth: 12,
             delete_mode: DeleteMode::Contents,
             report_only: false,
-            tags: vec![],
-            inferred_tags: vec![],
+            tags: Default::default(),
+            inferred_tags: Default::default(),
         };
         let err = validate_rule(&rule, &PathBuf::from("rules.yaml")).unwrap_err();
         assert!(err.to_string().contains("missing non-empty id"));

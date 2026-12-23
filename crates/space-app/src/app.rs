@@ -23,6 +23,7 @@ mod actions;
 mod preferences;
 use preferences::PreferenceChange;
 mod caches;
+mod commands;
 mod filtering;
 mod index_worker;
 mod jobs;
@@ -46,6 +47,8 @@ mod file_dialog;
 use file_dialog::{FileAction, FileDialog};
 #[cfg(target_os = "macos")]
 mod recovery;
+mod review_groups;
+pub(crate) use review_groups::{ReviewGroup, ReviewKey};
 mod ui;
 mod workers;
 
@@ -70,40 +73,10 @@ pub(crate) enum BasketOrigin {
     QuickClean {
         root: Option<PathBuf>,
         min_age_days: u64,
+        category: String,
+        /// Found by a rule of the "Worth a look" lane rather than the "Without risk" one.
+        caution: bool,
     },
-}
-
-#[derive(Default)]
-struct QueueGroup {
-    count: usize,
-    bytes: u64,
-}
-
-#[derive(Default)]
-struct QueueSummary {
-    folders: QueueGroup,
-    downloads: QueueGroup,
-    quick: QueueGroup,
-    directories: usize,
-    bytes: u64,
-}
-
-impl QueueSummary {
-    fn of(items: &[BasketItem]) -> Self {
-        let mut summary = Self::default();
-        for item in items {
-            summary.directories += usize::from(item.is_dir);
-            summary.bytes = summary.bytes.saturating_add(item.bytes);
-            let group = match &item.origin {
-                BasketOrigin::Folder => &mut summary.folders,
-                BasketOrigin::Download => &mut summary.downloads,
-                BasketOrigin::QuickClean { .. } => &mut summary.quick,
-            };
-            group.count += 1;
-            group.bytes = group.bytes.saturating_add(item.bytes);
-        }
-        summary
-    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -115,6 +88,10 @@ pub(crate) struct DeleteSource {
     direct: bool,
     review_only: bool,
     by_path: bool,
+    /// Set once the person works inside the dialog. A bare Enter then no longer accepts
+    /// it: the control that had the focus may have just gone away.
+    explicit: bool,
+    review: review_groups::GroupState,
 }
 
 pub(crate) fn basket_total_bytes(items: &[BasketItem]) -> u64 {
@@ -254,6 +231,8 @@ pub struct SpaceApp {
     shortcut_editor: Option<shortcuts::Editor>,
     show_about: bool,
     show_goto: bool,
+    palette: Option<ui::Palette>,
+    return_focus: Option<egui::Id>,
     goto_draft: String,
     focus_goto: bool,
     file_dialog: Option<FileDialog>,
@@ -343,7 +322,7 @@ impl SpaceApp {
         let mode = if pending_open.is_some() {
             Mode::Explore
         } else {
-            Mode::Clean
+            Mode::Home
         };
 
         let mut app = Self {
@@ -384,6 +363,8 @@ impl SpaceApp {
             shortcut_editor: None,
             show_about: false,
             show_goto: false,
+            palette: None,
+            return_focus: None,
             goto_draft: String::new(),
             focus_goto: false,
             file_dialog: None,
@@ -452,7 +433,7 @@ impl SpaceApp {
             #[cfg(target_os = "macos")]
             active_share_picker: None,
         };
-        if app.mode == Mode::Clean {
+        if matches!(app.mode, Mode::Home | Mode::Clean) {
             app.start_quick_clean_scan();
         }
         app
@@ -524,6 +505,10 @@ impl SpaceApp {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
+        if self.palette.is_some() {
+            self.palette_keys(ctx);
+            return;
+        }
         if self.show_settings {
             if let Some(editor) = self.shortcut_editor.as_mut() {
                 if editor.handle(ctx) {
@@ -624,6 +609,15 @@ impl SpaceApp {
             return;
         }
 
+        if self.settings.bindings.palette_key_is_free()
+            && !self.any_modal_open()
+            && self.file_dialog.is_none()
+            && shortcuts::take_palette_key(ctx)
+        {
+            self.open_palette(ctx);
+            return;
+        }
+
         let widget_input = ctx.wants_keyboard_input() && !ui::Pane::navigation_focus(ctx);
         let in_explore = self.mode == Mode::Explore && !self.choosing_target && self.tree.is_some();
 
@@ -648,7 +642,7 @@ impl SpaceApp {
                     Shortcut::Rescan if idle && in_explore => self.rescan_current(),
                     Shortcut::Rescan
                         if idle
-                            && self.mode == Mode::Clean
+                            && matches!(self.mode, Mode::Home | Mode::Clean)
                             && !self.junk.loading
                             && !self.downloads.loading =>
                     {
@@ -853,7 +847,7 @@ impl SpaceApp {
             }
         }
         if enter {
-            if self.confirm_delete && widget_input {
+            if self.confirm_delete && (widget_input || self.delete_source.explicit) {
                 // Let a focused sort, inspect or remove control handle Enter.
                 return;
             }

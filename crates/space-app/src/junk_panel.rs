@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense};
@@ -103,6 +104,8 @@ pub struct JunkPanelState {
     pub sort_key: FindingSortKey,
     pub sort_dir: SortDir,
     sorted_cache: Option<SortedCatCache>,
+    lanes_cache: Option<LanesCache>,
+    inside_cache: Option<InsideCache>,
     pub error: Option<String>,
 }
 
@@ -141,6 +144,29 @@ fn prune_nested_group_findings(mut findings: Vec<Finding>) -> Vec<Finding> {
 }
 
 /// Only explicit low-risk non-report-only rules qualify for automatic selection.
+fn found_inside(findings: &[Finding], dir: &Path) -> (u64, u64) {
+    let mut inside: Vec<&Finding> = findings
+        .iter()
+        .filter(|f| !f.report_only && f.path != dir && f.path.starts_with(dir))
+        .collect();
+    // Parents sort before their children, so a counted parent covers them.
+    inside.sort_by(|a, b| a.path.cmp(&b.path));
+    let (mut safe, mut review) = (0u64, 0u64);
+    let mut last: Option<&Path> = None;
+    for f in inside {
+        if last.is_some_and(|parent| f.path.starts_with(parent)) {
+            continue;
+        }
+        last = Some(&f.path);
+        if is_safe_finding(f) {
+            safe = safe.saturating_add(f.bytes);
+        } else {
+            review = review.saturating_add(f.bytes);
+        }
+    }
+    (safe, review)
+}
+
 pub fn is_safe_finding(finding: &Finding) -> bool {
     !finding.report_only && finding.risk_level() == space_clean::Risk::Low
 }
@@ -234,6 +260,28 @@ impl JunkPanelState {
         Some((cat_title(&f.category), label, color, hint))
     }
 
+    /// Cleanable findings strictly inside `dir`, as `(safe, worth a look)` byte
+    /// totals. A finding nested in another counted one is not counted again;
+    /// listed-only findings never count.
+    /// The last folder is cached, so a repaint does not walk the report again.
+    pub fn found_inside(&mut self, dir: &Path) -> (u64, u64) {
+        let Some(report) = &self.report else {
+            return (0, 0);
+        };
+        if let Some(cache) = &self.inside_cache {
+            if cache.report_version == self.report_version && cache.dir == dir {
+                return cache.totals;
+            }
+        }
+        let totals = found_inside(&report.scan.findings, dir);
+        self.inside_cache = Some(InsideCache {
+            report_version: self.report_version,
+            dir: dir.to_owned(),
+            totals,
+        });
+        totals
+    }
+
     pub fn clear_selection(&mut self) {
         self.selection.clear();
     }
@@ -285,8 +333,11 @@ impl JunkPanelState {
 
     pub fn exclude_paths(&mut self, paths: &[PathBuf]) {
         let Some(report) = &self.report else { return };
+        // Whole groups are removed at once, so avoid comparing every pair.
+        let excluded: std::collections::HashSet<&Path> =
+            paths.iter().map(PathBuf::as_path).collect();
         for (index, finding) in report.scan.findings.iter().enumerate() {
-            if paths.iter().any(|path| finding.path.starts_with(path)) {
+            if finding.path.ancestors().any(|dir| excluded.contains(dir)) {
                 self.selection.set(index, finding, false);
             }
         }
@@ -401,12 +452,119 @@ impl JunkPanelState {
         (total_count, total_bytes, sel_count, sel_bytes)
     }
 
+    /// One row per category for the Quick clean lanes, largest first.
+    /// `group` is `None` for listed-only findings, which can never be selected.
+    /// Rebuilt only when the report or the selection changes.
+    pub fn lane_rows(&mut self, group: Option<JunkGroup>) -> Arc<[LaneRow]> {
+        let key = (self.report_version, self.selection.version);
+        if self.lanes_cache.as_ref().is_none_or(|c| c.key != key) {
+            self.lanes_cache = Some(LanesCache {
+                key,
+                safe: self.build_lane_rows(Some(JunkGroup::Safe)).into(),
+                review: self.build_lane_rows(Some(JunkGroup::Review)).into(),
+                listed: self.build_lane_rows(None).into(),
+            });
+        }
+        let cache = self.lanes_cache.as_ref().expect("filled above");
+        match group {
+            Some(JunkGroup::Safe) => cache.safe.clone(),
+            Some(JunkGroup::Review) => cache.review.clone(),
+            None => cache.listed.clone(),
+        }
+    }
+
+    fn build_lane_rows(&self, group: Option<JunkGroup>) -> Vec<LaneRow> {
+        let Some(report) = &self.report else {
+            return Vec::new();
+        };
+        let Some(group) = group else {
+            let mut by_cat = BTreeMap::<&str, (usize, u64)>::new();
+            for f in report.scan.findings.iter().filter(|f| f.report_only) {
+                let e = by_cat.entry(f.category.as_str()).or_default();
+                e.0 += 1;
+                e.1 = e.1.saturating_add(f.bytes);
+            }
+            let mut rows: Vec<LaneRow> = by_cat
+                .into_iter()
+                .map(|(name, (count, bytes))| LaneRow {
+                    category: name.to_owned(),
+                    count,
+                    bytes,
+                    selected: 0,
+                })
+                .collect();
+            rows.sort_by(|a, b| {
+                b.bytes
+                    .cmp(&a.bytes)
+                    .then_with(|| a.category.cmp(&b.category))
+            });
+            return rows;
+        };
+        report
+            .categories_for(group)
+            .iter()
+            .map(|cat| LaneRow {
+                category: cat.name.clone(),
+                count: cat.indices.len(),
+                bytes: cat.bytes,
+                selected: cat
+                    .indices
+                    .iter()
+                    .filter(|&&i| self.selection.contains(i))
+                    .count(),
+            })
+            .collect()
+    }
+
+    pub fn set_category_selected(&mut self, group: JunkGroup, category: &str, on: bool) {
+        let Some(report) = &self.report else { return };
+        if let Some(cat) = report
+            .categories_for(group)
+            .iter()
+            .find(|c| c.name == category)
+        {
+            self.selection.set_category(cat, &report.scan.findings, on);
+        }
+    }
+
+    /// Open `category` in its group card below the lanes.
+    pub fn focus_category(&mut self, group: JunkGroup, category: &str) {
+        match group {
+            JunkGroup::Safe => self.safe_open = true,
+            JunkGroup::Review => self.review_open = true,
+        }
+        self.expanded_cat = Some((group, category.to_owned()));
+    }
+
     pub fn set_group_selected(&mut self, group: JunkGroup, on: bool) {
         let Some(report) = &self.report else { return };
         for cat in report.categories_for(group) {
             self.selection.set_category(cat, &report.scan.findings, on);
         }
     }
+}
+
+struct LanesCache {
+    /// Report and selection versions the rows were built from.
+    key: (u64, u64),
+    safe: Arc<[LaneRow]>,
+    review: Arc<[LaneRow]>,
+    listed: Arc<[LaneRow]>,
+}
+
+struct InsideCache {
+    report_version: u64,
+    dir: PathBuf,
+    totals: (u64, u64),
+}
+
+/// A category as one line of a Quick clean lane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaneRow {
+    pub category: String,
+    pub count: usize,
+    pub bytes: u64,
+    pub selected: usize,
 }
 
 /// Keeps checkbox membership and its displayed totals in sync.
@@ -1446,6 +1604,65 @@ mod tests {
             min_age_days: 0,
             modified_unix: None,
         }
+    }
+
+    #[test]
+    fn lanes_and_inside_totals_are_reused_until_the_report_or_selection_changes() {
+        let mut state = JunkPanelState::default();
+        state.set_report(report(vec![
+            finding("caches", 10, false, 1),
+            finding("caches", 20, false, 2),
+        ]));
+        let safe = Some(JunkGroup::Safe);
+        let dir = Path::new("/tmp/junk-panel");
+        let first = state.lane_rows(safe);
+        assert_eq!((first[0].count, first[0].selected), (2, 2));
+        assert!(Arc::ptr_eq(&first, &state.lane_rows(safe)));
+        assert_eq!(state.found_inside(dir), (30, 0));
+
+        state.set_category_selected(JunkGroup::Safe, "caches", false);
+        assert_eq!(state.lane_rows(safe)[0].selected, 0);
+        state.clear_selection();
+        state.set_group_selected(JunkGroup::Safe, true);
+        assert_eq!(state.lane_rows(safe)[0].selected, 2);
+
+        state.remove_paths(&["/tmp/junk-panel/1".into()]);
+        assert_eq!(state.lane_rows(safe)[0].bytes, 20);
+        assert_eq!(state.found_inside(dir), (20, 0));
+        assert_eq!(state.found_inside(Path::new("/elsewhere")), (0, 0));
+
+        state.set_report(report(vec![finding("caches", 5, false, 3)]));
+        assert_eq!(state.lane_rows(safe)[0].bytes, 5);
+        assert_eq!(state.found_inside(dir), (5, 0));
+    }
+
+    #[test]
+    fn found_inside_counts_each_path_once_and_skips_listed_only_and_outside() {
+        let at = |path: &str, risk: &str, bytes: u64, report_only: bool| Finding {
+            path: path.into(),
+            ..finding_with_risk("caches", risk, bytes, report_only, 0)
+        };
+        let findings = vec![
+            at("/u/Library/Caches", "low", 100, false),
+            // Nested in a counted finding: already part of its 100 bytes.
+            at("/u/Library/Caches/app", "low", 40, false),
+            at("/u/Library/Developer/Docker", "medium", 30, false),
+            at("/u/Library/Mail", "low", 7, true),
+            at("/u/Library", "low", 999, false),
+            at("/u/Downloads/a.dmg", "high", 50, false),
+            // A sibling whose name only starts like the folder.
+            at("/u/LibraryOld/x", "low", 5, false),
+        ];
+        let dir = std::path::Path::new("/u/Library");
+        assert_eq!(found_inside(&findings, dir), (100, 30));
+        assert_eq!(
+            found_inside(&findings, std::path::Path::new("/u")),
+            (999 + 5, 50)
+        );
+        assert_eq!(
+            found_inside(&findings, std::path::Path::new("/elsewhere")),
+            (0, 0)
+        );
     }
 
     fn finding(category: &str, bytes: u64, report_only: bool, index: usize) -> Finding {

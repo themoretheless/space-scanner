@@ -3,6 +3,7 @@
 use eframe::egui::{self, Align, Color32, Layout, RichText};
 
 use super::Density;
+use crate::app::commands::Command;
 use crate::app::{Mode, SpaceApp};
 use crate::i18n::{t, Lang};
 use crate::icons::{self, Icon};
@@ -120,7 +121,7 @@ impl SpaceApp {
         if self.scan.is_some()
             || self.jobs.folder.is_some()
             || self.tm_cleaning
-            || (self.mode != Mode::Clean && (self.junk.loading || self.downloads.loading))
+            || (self.mode == Mode::Explore && (self.junk.loading || self.downloads.loading))
         {
             egui::TopBottomPanel::top("scan_progress_bar")
                 .frame(
@@ -209,6 +210,12 @@ impl SpaceApp {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for (mode, icon, label, hint) in [
+                    (
+                        Mode::Home,
+                        Icon::Home,
+                        "Overview",
+                        "How full the disk is and what can be freed",
+                    ),
                     (
                         Mode::Clean,
                         Icon::Cleanup,
@@ -321,7 +328,7 @@ impl SpaceApp {
         if let Some(token) = &self.jobs.snapshots {
             crate::app::jobs::stop_button(ui, token);
         }
-        if self.mode != Mode::Clean
+        if self.mode == Mode::Explore
             && (self.junk.loading || self.downloads.loading)
             && ui.add(secondary("Stop quick clean")).clicked()
         {
@@ -429,163 +436,69 @@ impl SpaceApp {
         .on_hover_text(&self.status);
     }
 
+    /// One menu line. Wording, availability and effect come from the command itself.
+    fn command_button(&mut self, ui: &mut egui::Ui, command: Command) -> egui::Response {
+        let mut button = egui::Button::new(t(command.text()));
+        if !command.text().contains("  ") {
+            let keys = command.label(self).1;
+            if !keys.is_empty() {
+                button = button.shortcut_text(keys);
+            }
+        }
+        let response = ui.add_enabled(command.enabled(self), button);
+        if response.clicked() {
+            self.run_command(ui.ctx(), command);
+            ui.close_menu();
+        }
+        response
+    }
+
     fn more_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button(RichText::new(t("More")).color(TEXT()), |ui| {
             ui.set_min_width(220.0);
-            if ui.button(t("Choose folder…  ⌘O")).clicked() {
-                ui.close_menu();
-                self.request_file_dialog(crate::app::FileAction::Scan);
+            let mut find = egui::Button::new(t("Find a command…"));
+            if self.settings.bindings.palette_key_is_free() {
+                find = find.shortcut_text(t("⌘K"));
             }
-            let idle = self.scan.is_none() && !self.busy;
-            let can_rescan = match self.mode {
-                Mode::Clean => idle && !self.junk.loading && !self.downloads.loading,
-                Mode::Explore => self.tree.is_some() && idle,
-            };
-            if ui
-                .add_enabled(
-                    can_rescan,
-                    egui::Button::new(t("Rescan everything"))
-                        .shortcut_text(self.settings.bindings.label(crate::app::Shortcut::Rescan)),
-                )
-                .clicked()
-            {
-                match self.mode {
-                    Mode::Clean => self.start_quick_clean_scan(),
-                    Mode::Explore => self.rescan_current(),
-                }
+            if ui.add(find).clicked() {
                 ui.close_menu();
+                self.open_palette(ui.ctx());
             }
-            if ui
-                .add_enabled(
-                    self.mode == Mode::Explore
-                        && !self.choosing_target
-                        && self.tree.is_some()
-                        && idle,
-                    egui::Button::new(t("Rescan this folder")).shortcut_text(
-                        self.settings
-                            .bindings
-                            .label(crate::app::Shortcut::RescanFolder),
-                    ),
-                )
-                .clicked()
-            {
-                self.incremental_rescan_focus();
-                ui.close_menu();
+            ui.separator();
+            self.command_button(ui, Command::ChooseFolder);
+            self.command_button(ui, Command::RescanAll);
+            self.command_button(ui, Command::RescanFolder);
+            self.command_button(ui, Command::CopyPath);
+            if self.mode == Mode::Explore && !self.choosing_target {
+                self.command_button(ui, Command::SelectParent);
             }
-            if ui
-                .add_enabled(self.tree.is_some(), egui::Button::new(t("Copy path  ⌘⇧C")))
-                .clicked()
-            {
-                self.copy_focus_path(ui.ctx());
-                ui.close_menu();
-            }
-            if self.mode == Mode::Explore
-                && !self.choosing_target
-                && ui
-                    .add_enabled(
-                        idle && self.parent_target().is_some(),
-                        egui::Button::new(t("Select parent  ⌘↑")),
-                    )
-                    .clicked()
-            {
-                self.select_parent();
-                ui.close_menu();
-            }
-            if ui.button(t("Go to folder…  ⌘L")).clicked() {
-                self.open_goto_dialog();
-                ui.close_menu();
-            }
+            self.command_button(ui, Command::GoToFolder);
             ui.menu_button(t("Export"), |ui| {
-                let has_tree = self.tree.is_some();
-                if ui
-                    .add_enabled(has_tree, egui::Button::new(t("HTML report…")))
-                    .clicked()
-                {
-                    self.export_html();
-                    ui.close_menu();
+                self.command_button(ui, Command::ExportHtml);
+                self.command_button(ui, Command::EmailSummary)
+                    .on_hover_text(t("Only totals and scan time are copied"));
+                for command in [
+                    Command::SelectionCsv,
+                    Command::SelectionTsv,
+                    Command::ChildrenCsv,
+                    Command::LargestCsv,
+                    Command::TreeTsv,
+                ] {
+                    self.command_button(ui, command);
                 }
-                if ui
-                    .add_enabled(has_tree, egui::Button::new(t("Copy email summary")))
-                    .on_hover_text(t("Only totals and scan time are copied"))
-                    .clicked()
-                {
-                    self.copy_email_body(ui.ctx());
-                    ui.close_menu();
+                for full in [false, true] {
+                    self.command_button(ui, Command::Json { full, gzip: false });
                 }
-                let has_selection = has_tree
-                    && self.mode == Mode::Explore
-                    && !self.choosing_target
-                    && (self.selected.is_some() || !self.selected_set.is_empty());
-                if ui
-                    .add_enabled(has_selection, egui::Button::new(t("Selection CSV…")))
-                    .clicked()
-                {
-                    self.export_selection(None);
-                    ui.close_menu();
-                }
-                if ui
-                    .add_enabled(has_selection, egui::Button::new(t("Copy selection as TSV")))
-                    .clicked()
-                {
-                    self.export_selection(Some(ui.ctx()));
-                    ui.close_menu();
-                }
-                if ui
-                    .add_enabled(has_tree, egui::Button::new(t("Children CSV…")))
-                    .clicked()
-                {
-                    self.export_children_csv();
-                    ui.close_menu();
-                }
-                if ui
-                    .add_enabled(has_tree, egui::Button::new(t("Largest files CSV…")))
-                    .clicked()
-                {
-                    self.export_largest_csv();
-                    ui.close_menu();
-                }
-                if ui
-                    .add_enabled(has_tree, egui::Button::new(t("Tree TSV…")))
-                    .clicked()
-                {
-                    self.export_tsv();
-                    ui.close_menu();
-                }
-                ui.add_enabled_ui(has_tree && self.json_writer.is_none(), |ui| {
-                    for (full, label) in [(false, "Summary JSON…"), (true, "Full tree JSON…")] {
-                        if ui.button(t(label)).clicked() {
-                            self.export_json(full, false);
-                            ui.close_menu();
-                        }
-                    }
+                ui.add_enabled_ui(self.tree.is_some() && self.json_writer.is_none(), |ui| {
                     ui.menu_button(t("Compressed JSON"), |ui| {
-                        for (full, label) in [(false, "Summary JSON…"), (true, "Full tree JSON…")]
-                        {
-                            if ui.button(t(label)).clicked() {
-                                self.export_json(full, true);
-                                ui.close_menu();
-                            }
+                        for full in [false, true] {
+                            self.command_button(ui, Command::Json { full, gzip: true });
                         }
                     });
                 });
-                if ui
-                    .add_enabled(has_tree, egui::Button::new(t("Sunburst SVG…")))
-                    .clicked()
-                {
-                    self.export_sunburst_svg();
-                    ui.close_menu();
-                }
-                if ui.button(t("Map PNG screenshot…")).clicked() {
-                    self.request_file_dialog(crate::app::FileAction::Screenshot);
-                    ui.close_menu();
-                }
-                if ui
-                    .add_enabled(self.basket_len() > 0, egui::Button::new(t("Basket list…")))
-                    .clicked()
-                {
-                    self.export_basket_list();
-                    ui.close_menu();
-                }
+                self.command_button(ui, Command::SunburstSvg);
+                self.command_button(ui, Command::MapPng);
+                self.command_button(ui, Command::BasketList);
                 #[cfg(target_os = "macos")]
                 if let Some(file) = &self.last_exported_file {
                     let name = file.path.file_name().unwrap_or_default().to_string_lossy();
@@ -602,72 +515,39 @@ impl SpaceApp {
                     }
                 }
                 #[cfg(target_os = "macos")]
-                if ui.button(t("Share…")).clicked() {
-                    self.share_report_macos();
-                    ui.close_menu();
-                }
+                self.command_button(ui, Command::Share);
             });
             ui.separator();
-            if ui.button(t("Cleanup rules…")).clicked() {
-                self.open_rules_panel();
-                ui.close_menu();
-            }
-            if cfg!(target_os = "macos") && ui.button(t("Local snapshots…")).clicked() {
-                self.open_tm_panel();
-                ui.close_menu();
-            }
+            self.command_button(ui, Command::CleanupRules);
             #[cfg(target_os = "macos")]
-            if !self.recovery.items.is_empty()
-                && ui
-                    .add_enabled(
-                        !self.recovery.pending && idle,
-                        egui::Button::new(t("Restore last Trash move in Finder…")),
-                    )
+            self.command_button(ui, Command::Snapshots);
+            #[cfg(target_os = "macos")]
+            if !self.recovery.items.is_empty() {
+                self.command_button(ui, Command::RestoreTrash)
                     .on_hover_text(t(
                         "Select the moved items in Trash, then choose File → Put Back in Finder.",
-                    ))
-                    .clicked()
-            {
-                self.select_trashed_items();
-                ui.close_menu();
+                    ));
             }
-            if !self.delete_report.errors.is_empty() && ui.button(t("Deletion report…")).clicked()
-            {
-                self.delete_report.open = true;
-                ui.close_menu();
+            if Command::DeletionReport.enabled(self) {
+                self.command_button(ui, Command::DeletionReport);
             }
-            if ui.button(t("Open Trash")).clicked() {
-                crate::widgets::open_user_trash();
-                ui.close_menu();
-            }
+            self.command_button(ui, Command::OpenTrash);
             ui.menu_button(t("Appearance"), |ui| {
-                let cur = self.settings.skin.normalized_appearance();
+                let current = self.settings.skin.normalized_appearance();
                 for skin in crate::theme::Skin::APPEARANCE {
-                    if ui
-                        .selectable_label(cur == skin, t(skin.appearance_label()))
-                        .clicked()
-                    {
-                        self.settings.skin = skin;
-                        crate::theme::set_skin(ui.ctx(), skin);
-                        self.geom = None;
-                        self.settings.save();
+                    let label = t(skin.appearance_label());
+                    if ui.selectable_label(current == skin, label).clicked() {
+                        self.run_command(ui.ctx(), Command::Appearance(skin));
                         ui.close_menu();
                     }
                 }
             });
             ui.menu_button(t("Language"), |ui| {
-                for (choice, label) in [
-                    (None, t("Automatic")),
-                    (Some(Lang::En), Lang::En.native_name()),
-                    (Some(Lang::Ru), Lang::Ru.native_name()),
-                ] {
-                    if ui
-                        .selectable_label(self.settings.language == choice, label)
-                        .clicked()
-                    {
-                        self.settings.language = choice;
-                        crate::i18n::set(choice.unwrap_or_else(crate::i18n::detect));
-                        self.settings.save();
+                for choice in [None, Some(Lang::En), Some(Lang::Ru)] {
+                    let command = Command::Language(choice);
+                    let current = self.settings.language == choice;
+                    if ui.selectable_label(current, t(command.text())).clicked() {
+                        self.run_command(ui.ctx(), command);
                         ui.close_menu();
                     }
                 }
@@ -681,22 +561,13 @@ impl SpaceApp {
                 }))
                 .clicked()
             {
-                Self::toggle_fullscreen(ui.ctx());
+                self.run_command(ui.ctx(), Command::Fullscreen);
                 ui.close_menu();
             }
-            if ui.button(t("Keyboard shortcuts  ?")).clicked() {
-                self.show_shortcuts = true;
-                ui.close_menu();
-            }
+            self.command_button(ui, Command::Shortcuts);
             ui.separator();
-            if ui.button(t("Settings…  ⌘,")).clicked() {
-                self.show_settings = true;
-                ui.close_menu();
-            }
-            if ui.button(t("About Space Scanner")).clicked() {
-                self.show_about = true;
-                ui.close_menu();
-            }
+            self.command_button(ui, Command::Settings);
+            self.command_button(ui, Command::About);
         });
     }
 }

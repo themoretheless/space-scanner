@@ -11,8 +11,8 @@ cargo run -p space-tools -- deduplicate --apply
 cargo run -p space-tools -- catalog names.txt catalog-wave 15000
 cargo run -p space-tools -- pypi
 cargo run -p space-tools -- run-app
-cargo run -p space-tools -- dist-app
-cargo run -p space-tools -- dist --no-generated
+cargo run -p space-tools --release -- dist-app
+cargo run -p space-tools --release -- dist --no-generated
 cargo test -p space-mcp --test stdio
 ```
 

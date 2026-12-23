@@ -151,7 +151,9 @@ folder argument still opens directly.
 - In **Settings → Edit shortcuts**, select one of the four scan and file manager actions, press a key combination and choose **Save shortcuts**. Use **Restore shortcuts** to return to the defaults below. Keyboard assignments stay on this device. Press **?** to see the current bindings.
 - **⌘⇧R** reveals the selection in the file manager. Use **⌥⌘R** to rescan the current folder or **⌘R** to rescan the whole tree. **F5** refreshes the drive list. After 10 seconds the app keeps the previous list and ignores late results. If an OS call is still pending, the next check can start when it returns.
 - Right-click an item to add it to the basket. **Move to Trash** and **Delete permanently** have separate confirmation settings.
-- Click the basket count to review the queued paths without starting removal. Choose **By path** or **By size**.
+- Press **⌘K** (Ctrl+K) to find any command, or a file or folder of the current scan by name. **More** lists the same commands. Nothing in the palette deletes files. If you assigned this key to another action earlier, that action keeps it.
+- Click the basket count to review the queued paths without starting removal. Paths are grouped by where they came from; open a group to sort it **By path** or **By size**, or take the whole group off the list.
+- The confirmation shows the same groups. Tick **Delete permanently, skipping the Trash** there to change how the items are removed.
 - **⌘A** selects every listed row, including rows outside the viewport. Drag across the Container map to select tiles. Press **Esc** to cancel a drag.
 - **Filter → Add filtered rows to basket** uses the current list. Extension filters add only files. **Queue same extension here** uses the selected file’s own folder and the current filter.
 - Toggle **On disk / Apparent** in the toolbar above the map. The allocated total counts separate files. [APFS clones](https://eclecticlight.co/2023/04/28/apfs-hard-links-symlinks-aliases-and-clone-files-a-summary/) may share data blocks, so deleting one copy may recover less space than its reported allocation.

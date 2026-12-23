@@ -94,11 +94,7 @@ impl Default for FeatureFlags {
 impl FeatureFlags {
     /// Master switches for cookies/history: off keeps those tags disabled via
     /// `tags_off` without mutating individual per-rule overrides in `prefs.rules`.
-    pub fn apply_to_rule_prefs(
-        &self,
-        prefs: &mut space_clean::RulePrefs,
-        _pack: &space_clean::RulePack,
-    ) {
+    pub fn apply_to_rule_prefs(&self, prefs: &mut space_clean::RulePrefs) {
         for (on, tag) in [
             (self.scan_browser_cookies, "cookies"),
             (self.scan_browser_history, "history"),

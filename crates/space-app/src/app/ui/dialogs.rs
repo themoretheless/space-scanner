@@ -1,7 +1,6 @@
-//! Modal windows: shortcuts, the Move to Trash confirmation, local snapshots, rules.
+//! Modal windows: shortcuts, local snapshots, rules.
 
 use crate::i18n::t;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use eframe::egui::{self, Align, Layout, RichText};
@@ -11,11 +10,9 @@ use crate::rules_panel::{self, RulesAction};
 use crate::theme::metrics::{S2, S3, S4, S6};
 use crate::theme::type_scale;
 use crate::theme::{self, ACCENT, DANGER, MUTED, PANEL_2};
-use crate::widgets::{
-    caption, count_noun, danger, divider, ghost, path_size_row, primary, secondary,
-};
+use crate::widgets::{caption, divider, ghost, primary, secondary};
 
-fn window(title: &'static str, ctx: &egui::Context) -> egui::Window<'static> {
+pub(super) fn window(title: &'static str, ctx: &egui::Context) -> egui::Window<'static> {
     egui::Window::new(title)
         .title_bar(false)
         .collapsible(false)
@@ -30,9 +27,10 @@ fn window(title: &'static str, ctx: &egui::Context) -> egui::Window<'static> {
 
 impl SpaceApp {
     pub(super) fn dialogs(&mut self, ctx: &egui::Context) {
+        self.palette_dialog(ctx);
         self.shortcuts_dialog(ctx);
         self.goto_dialog(ctx);
-        self.trash_dialog(ctx);
+        self.review_dialog(ctx);
         self.delete_report_dialog(ctx);
         self.snapshots_dialog(ctx);
         self.rules_dialog(ctx);
@@ -97,7 +95,7 @@ impl SpaceApp {
                 egui::TextEdit::singleline(&mut self.goto_draft)
                     .hint_text(t("/Users/you/Library/Caches")),
             );
-            if self.focus_goto {
+            if self.focus_goto && ui.memory(|m| m.top_modal_layer().is_none()) {
                 edit.request_focus();
                 self.focus_goto = false;
             }
@@ -186,6 +184,7 @@ impl SpaceApp {
                         ui.end_row();
                     }
                     for (keys, action) in [
+                        ("⌘K", "Find a command, file or folder"),
                         ("⌘O", "Choose a folder to scan"),
                         ("F11   ⌃⌘F", "Toggle full screen"),
                         ("⌘L", "Go to folder"),
@@ -240,236 +239,6 @@ impl SpaceApp {
         if close {
             self.show_shortcuts = false;
         }
-    }
-
-    /// Confirmation lists exactly what moves, with sizes and where it goes.
-    fn trash_dialog(&mut self, ctx: &egui::Context) {
-        if !self.confirm_delete {
-            return;
-        }
-        let permanent = self.delete_method == space_clean::DeleteMethod::Permanent;
-        let only = self.delete_source.review_only;
-        let title = if only {
-            "Review basket"
-        } else if permanent {
-            "Delete permanently"
-        } else {
-            "Move to Trash"
-        };
-        window(title, ctx).show(ctx, |ui| {
-            ui.set_width((ctx.screen_rect().width() - 80.0).min(520.0));
-            if let Some(progress) = &self.delete_progress {
-                ctx.request_repaint_after(std::time::Duration::from_millis(100));
-                let fraction = progress.fraction();
-                let elapsed = self
-                    .delete_started
-                    .map(|t| t.elapsed().as_secs())
-                    .unwrap_or(0);
-                let headline = if permanent {
-                    crate::tr!(
-                        "Deleting permanently · {}/{} items",
-                        progress.items_done,
-                        progress.items_total
-                    )
-                } else {
-                    crate::tr!(
-                        "Moving to Trash · {}/{} items",
-                        progress.items_done,
-                        progress.items_total
-                    )
-                };
-                ui.label(RichText::new(headline).size(type_scale::lead()).strong());
-                ui.label(caption(crate::tr!(
-                    "{} files · {} folders · {} · {} errors · {}s",
-                    progress.files_done,
-                    progress.folders_done,
-                    crate::i18n::bytes(progress.displayed_bytes()),
-                    progress.error_count,
-                    elapsed
-                )));
-                ui.add_space(S3);
-                ui.add(egui::ProgressBar::new(fraction.clamp(0.0, 1.0)).show_percentage());
-                if !progress.current_path.as_os_str().is_empty() {
-                    let current = progress.current_path.display().to_string();
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&current)
-                                .size(type_scale::caption())
-                                .monospace()
-                                .color(MUTED()),
-                        )
-                        .truncate(),
-                    )
-                    .on_hover_text(current);
-                }
-                if let Some(token)=&self.jobs.delete{crate::app::jobs::stop_button(ui,token);}
-                return;
-            }
-
-            let items = self.active_delete_items();
-            let summary = crate::app::QueueSummary::of(items);
-            let total_bytes = summary.bytes;
-            let count = items.len();
-            let directories = summary.directories;
-            let guarded = summary.quick.count;
-            let prompt = if only {
-                crate::tr!("Review basket · {} · {}", count_noun(count, "item"), crate::i18n::bytes(total_bytes))
-            } else if permanent {
-                crate::tr!(
-                    "Permanently delete {} ({})?",
-                    count_noun(items.len(), "item"),
-                    crate::i18n::bytes(total_bytes)
-                )
-            } else {
-                crate::tr!(
-                    "Move {} ({}) to Trash?",
-                    count_noun(items.len(), "item"),
-                    crate::i18n::bytes(total_bytes)
-                )
-            };
-            ui.label(RichText::new(prompt).size(type_scale::lead()).strong());
-            if only {
-                ui.label(caption(t("Reviewing this list never starts a removal.")));
-            } else if permanent {
-                ui.label(
-                    RichText::new(t(
-                        "Items bypass Trash and are removed from disk immediately. This cannot be undone.",
-                    ))
-                    .size(type_scale::caption())
-                    .color(crate::theme::DANGER()),
-                );
-            } else {
-                ui.label(caption(
-                    "Items go to the macOS Trash and can be restored from there. Disk space is only released after you empty Trash in Finder.",
-                ));
-            }
-            #[cfg(target_os="macos")]
-            ui.label(caption(t("APFS clones can share blocks. Deleting a copy may free less than shown.")));
-            ui.add_space(S2);
-            ui.label(caption(crate::tr!(
-                "Files: {} · Folders with all contents: {} · Rule checks: {}",
-                count - directories, directories, guarded
-            )));
-            ui.label(caption("We skip locked items, protected paths, links and changed types. Quick clean rechecks rule roots and age limits."));
-            if !self.is_direct_delete() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(S3, 4.0);
-                    super::source_breakdown(ui,
-                        (summary.quick.count,summary.quick.bytes),
-                        (summary.downloads.count,summary.downloads.bytes),
-                        (summary.folders.count,summary.folders.bytes));
-                });
-                ui.add_space(S2);
-            }
-            let mut by_path = self.delete_source.by_path;
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut by_path, false, t("By size"));
-                ui.selectable_value(&mut by_path, true, t("By path"));
-            });
-            const ROW_H: f32 = 34.0;
-            let mut inspect = None;
-            let mut remove_path: Option<PathBuf> = None;
-            egui::Frame::new()
-                .fill(PANEL_2())
-                .corner_radius(10)
-                .inner_margin(egui::Margin::symmetric(S3 as i8, S2 as i8))
-                .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("trash_confirm_list")
-                        .max_height((ctx.screen_rect().height() - 400.0).clamp(40.0, 260.0))
-                        .show_rows(ui, ROW_H, items.len(), |ui, range| {
-                            ui.set_width(ui.available_width());
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            for item in &items[range] {
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(ui.available_width(), ROW_H),
-                                    Layout::right_to_left(Align::Center),
-                                    |ui| {
-                                        if crate::icons::button(
-                                            ui,
-                                            crate::icons::Icon::Close,
-                                            24.0,
-                                            if permanent {
-                                                "Remove from delete list"
-                                            } else {
-                                                "Remove from Trash list"
-                                            },
-                                            true,
-                                        )
-                                        .clicked()
-                                        {
-                                            remove_path = Some(item.path.clone());
-                                        }
-                                        if ui.small_button(t("Show in list")).on_hover_text(item.path.display().to_string()).clicked() {
-                                            inspect = Some(item.path.clone());
-                                        }
-                                        ui.with_layout(
-                                            Layout::left_to_right(Align::Center),
-                                            |ui| {
-                                                path_size_row(
-                                                    ui,
-                                                    &item.path.display().to_string(),
-                                                    &crate::i18n::bytes(item.bytes),
-                                                    ROW_H,
-                                                    0.0,
-                                                );
-                                            },
-                                        );
-                                    },
-                                );
-                            }
-                        });
-                });
-            if let Some(path) = inspect {
-                self.show_queued_item(&path);
-                ctx.request_repaint();
-                return;
-            }
-            self.set_review_order(by_path);
-            if let Some(path) = remove_path {
-                self.remove_from_active_delete(&path);
-                if self.active_delete_items().is_empty() {
-                    self.confirm_delete = false;
-                    self.delete_source = crate::app::DeleteSource::default();
-                }
-            }
-            if only {
-                if ui.add(secondary("Close")).clicked(){
-                    self.confirm_delete=false;
-                    self.delete_source=Default::default();
-                }
-                return;
-            }
-            ui.add_space(S4);
-            ui.horizontal(|ui| {
-                if ui.add(secondary("Cancel")).clicked() {
-                    self.confirm_delete = false;
-                    self.delete_source = crate::app::DeleteSource::default();
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if permanent {
-                        let label = crate::tr!(
-                            "Delete {} permanently",
-                            count_noun(count, "item")
-                        );
-                        if ui.add_enabled(count > 0, danger(&label)).clicked() {
-                            self.apply_basket();
-                        }
-                    } else if ui
-                        .add_enabled(
-                            count > 0,
-                            primary(&crate::tr!(
-                                "Move {} to Trash",
-                                count_noun(count, "item")
-                            )),
-                        )
-                        .clicked()
-                    {
-                        self.apply_basket();
-                    }
-                });
-            });
-        });
     }
 
     fn snapshots_dialog(&mut self, ctx: &egui::Context) {

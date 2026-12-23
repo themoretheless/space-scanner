@@ -5,6 +5,7 @@ use crate::safety::{
 };
 use anyhow::Result;
 use globset::{Candidate, Glob, GlobSet, GlobSetBuilder};
+use rayon::prelude::*;
 use serde::Serialize;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -103,11 +104,22 @@ pub fn rules_present_on_disk<'a>(
     let Some(expander) = PathTemplateExpander::new() else {
         return Default::default();
     };
+    // Most rules name a folder that is not there; one lookup settles those.
+    let missing = |template: &str| {
+        expander.expand(template).is_none_or(|path| {
+            !component_has_wildcard(&path.to_string_lossy())
+                && path
+                    .symlink_metadata()
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        })
+    };
+    let rules: Vec<&Rule> = rules.into_iter().collect();
     rules
-        .into_iter()
+        .into_par_iter()
         .filter(|rule| {
             rule.paths.iter().any(|template| {
-                resolve_roots(Some(&expander), template).is_ok_and(|roots| !roots.is_empty())
+                !missing(template)
+                    && resolve_roots(Some(&expander), template).is_ok_and(|roots| !roots.is_empty())
             })
         })
         .map(|rule| rule.id.clone())
@@ -1010,6 +1022,14 @@ fn collect_under(
         } else if file_type.is_file() {
             progress.files_seen = progress.files_seen.saturating_add(1);
         }
+        // Most files under a broad root match no pattern. Drop them by name before
+        // the protection lookup and `stat`; a match still goes through both.
+        if deep && !file_type.is_dir() {
+            let rel = Candidate::new(path.strip_prefix(root).unwrap_or(path));
+            if !matches_either(&globs.include, &rel, &Candidate::new(path)) {
+                continue;
+            }
+        }
         if !path.starts_with(root) || is_never_touch_normalized(path) {
             if file_type.is_dir() {
                 walker.skip_current_dir();
@@ -1094,18 +1114,18 @@ fn consider_path(
     progress: &mut JunkScanProgress,
     on_progress: &mut ProgressReporter<impl FnMut(JunkScanProgress)>,
 ) -> Option<Finding> {
-    let meta = path.symlink_metadata().ok()?;
-    // Do not follow symlinks for deletion candidates
-    if meta.file_type().is_symlink() || crate::cloud::is_placeholder(&meta) {
-        return None;
-    }
-
+    // Patterns need no filesystem call, so they run before the `stat`.
     let rel = Candidate::new(path.strip_prefix(root).unwrap_or(path));
     let full = Candidate::new(path);
     if matches_either(&globs.exclude, &rel, &full) {
         return None;
     }
     if !globs.include.is_empty() && !matches_either(&globs.include, &rel, &full) {
+        return None;
+    }
+    let meta = path.symlink_metadata().ok()?;
+    // Do not follow symlinks for deletion candidates
+    if meta.file_type().is_symlink() || crate::cloud::is_placeholder(&meta) {
         return None;
     }
     if !has_required_ancestor_marker(path, root, &globs.required_ancestor, markers) {
@@ -1365,10 +1385,16 @@ exclude_globs: ['**/keep.log']
             rule("both", vec![gone.clone(), here.clone()]),
             rule("absent", vec![gone]),
             rule("empty", Vec::new()),
+            rule("pattern", vec![format!("{here}/found-*")]),
+            rule("no match", vec![format!("{here}/other-*")]),
+            rule("under a file", vec![format!("{here}/file/child")]),
+            rule("unknown variable", vec!["$NOPE_VARIABLE/x".into()]),
         ];
-        let present = rules_present_on_disk(&rules);
-        assert!(present.contains("both"));
-        assert_eq!(present.len(), 1);
+        fs::create_dir(dir.path().join("found-1")).unwrap();
+        fs::write(dir.path().join("file"), b"").unwrap();
+        let mut present: Vec<_> = rules_present_on_disk(&rules).into_iter().collect();
+        present.sort();
+        assert_eq!(present, ["both", "pattern"]);
     }
 
     #[test]
@@ -1382,7 +1408,7 @@ exclude_globs: ['**/keep.log']
         first.paths = vec![root.to_string_lossy().into_owned()];
         let mut second = first.clone();
         second.id = "second".into();
-        second.tags = vec!["different-preference-tag".into()];
+        second.tags = vec!["different-preference-tag".into()].into();
         let mut single_progress = JunkScanProgress::default();
         let single =
             scan_rules_with_progress([&first], &ScanOptions::default(), |p| single_progress = p)
@@ -1535,8 +1561,8 @@ exclude_globs: ['**/keep.log']
             max_depth: 8,
             delete_mode: DeleteMode::Contents,
             report_only: false,
-            tags: vec![],
-            inferred_tags: vec![],
+            tags: Default::default(),
+            inferred_tags: Default::default(),
         };
         let exclude = build_globset(&rule.exclude_globs).unwrap();
         let exclude_dirs = build_directory_exclude_globset(&rule.exclude_globs).unwrap();
@@ -1679,8 +1705,8 @@ exclude_globs: ['**/keep.log']
             max_depth: 6,
             delete_mode: DeleteMode::Contents,
             report_only: false,
-            tags: vec![],
-            inferred_tags: vec![],
+            tags: Default::default(),
+            inferred_tags: Default::default(),
         };
 
         let report = scan_rules([&rule], &ScanOptions::default()).unwrap();
@@ -1752,8 +1778,8 @@ exclude_globs: ['**/keep.log']
             max_depth: 4,
             delete_mode: DeleteMode::Contents,
             report_only: false,
-            tags: vec![],
-            inferred_tags: vec![],
+            tags: Default::default(),
+            inferred_tags: Default::default(),
         };
         let report = scan_rules([&wild_rule], &ScanOptions::default()).unwrap();
         assert_eq!(report.findings.len(), 2);
