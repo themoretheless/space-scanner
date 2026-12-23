@@ -23,6 +23,7 @@ mod actions;
 mod preferences;
 use preferences::PreferenceChange;
 mod caches;
+mod commands;
 mod filtering;
 mod index_worker;
 mod jobs;
@@ -230,6 +231,8 @@ pub struct SpaceApp {
     shortcut_editor: Option<shortcuts::Editor>,
     show_about: bool,
     show_goto: bool,
+    palette: Option<ui::Palette>,
+    return_focus: Option<egui::Id>,
     goto_draft: String,
     focus_goto: bool,
     file_dialog: Option<FileDialog>,
@@ -360,6 +363,8 @@ impl SpaceApp {
             shortcut_editor: None,
             show_about: false,
             show_goto: false,
+            palette: None,
+            return_focus: None,
             goto_draft: String::new(),
             focus_goto: false,
             file_dialog: None,
@@ -500,6 +505,10 @@ impl SpaceApp {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
+        if self.palette.is_some() {
+            self.palette_keys(ctx);
+            return;
+        }
         if self.show_settings {
             if let Some(editor) = self.shortcut_editor.as_mut() {
                 if editor.handle(ctx) {
@@ -597,6 +606,15 @@ impl SpaceApp {
             if !repeated {
                 Self::toggle_fullscreen(ctx);
             }
+            return;
+        }
+
+        if self.settings.bindings.palette_key_is_free()
+            && !self.any_modal_open()
+            && self.file_dialog.is_none()
+            && shortcuts::take_palette_key(ctx)
+        {
+            self.open_palette(ctx);
             return;
         }
 

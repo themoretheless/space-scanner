@@ -54,7 +54,8 @@ impl SpaceApp {
             n.set_role(egui::accesskit::Role::SearchInput);
             n.set_label(t("Search this scan"));
         });
-        if self.focus_filter {
+        // egui takes the focus back while a modal of the last frame covers this field.
+        if self.focus_filter && ui.memory(|m| m.top_modal_layer().is_none()) {
             edit.request_focus();
             self.focus_filter = false;
         }

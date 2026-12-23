@@ -633,6 +633,7 @@ impl SpaceApp {
             || self.show_about
             || self.show_shortcuts
             || self.show_goto
+            || self.palette.is_some()
             || self.rules.open
             || self.show_tm_panel
     }
@@ -802,29 +803,42 @@ impl SpaceApp {
             self.mode = Mode::Clean;
             self.downloads.open = true;
             self.downloads.jump = crate::widgets::RowJump::to(index);
-        } else if let Some((id, parent)) = target {
-            self.mode = Mode::Explore;
-            self.choosing_target = false;
-            self.show_largest = false;
-            self.compact_map = false;
-            self.navigate(parent, true);
-            if self.filter_edited_at.is_some() {
-                self.commit_filter_text();
-            }
-            if self
-                .tree
-                .as_ref()
-                .is_some_and(|tree| !self.filter.matches_node(tree.node(id), self.size_mode))
-            {
-                self.reset_filters();
-            }
-            self.select_single(id);
-            self.tree_scroll = Some(id);
+        } else if let Some((id, _)) = target {
+            self.show_node_in_folders(id);
         } else {
             self.show_error(crate::i18n::t("This row is no longer in the scan.").to_owned());
             return;
         }
         self.status = crate::tr!("Selected {}", path.display());
+    }
+
+    /// Open the parent in Folders with the entry selected, dropping a filter that hides it.
+    pub(super) fn show_node_in_folders(&mut self, id: NodeId) {
+        let Some(parent) = self
+            .tree
+            .as_ref()
+            .and_then(|tree| tree.try_node(id))
+            .and_then(|node| node.parent)
+        else {
+            return;
+        };
+        self.mode = Mode::Explore;
+        self.choosing_target = false;
+        self.show_largest = false;
+        self.compact_map = false;
+        self.navigate(parent, true);
+        if self.filter_edited_at.is_some() {
+            self.commit_filter_text();
+        }
+        if self
+            .tree
+            .as_ref()
+            .is_some_and(|tree| !self.filter.matches_node(tree.node(id), self.size_mode))
+        {
+            self.reset_filters();
+        }
+        self.select_single(id);
+        self.tree_scroll = Some(id);
     }
 
     pub(crate) fn set_review_order(&mut self, by_path: bool) {
@@ -858,20 +872,22 @@ impl SpaceApp {
     }
 
     pub(super) fn selected_deletable_nodes(&self) -> Vec<NodeId> {
-        let Some(tree) = &self.tree else {
-            return Vec::new();
-        };
-        let mut live = live_nodes(tree, self.selected_set.len());
-        self.selected
-            .into_iter()
-            .chain(
-                self.selected_set
-                    .iter()
-                    .copied()
-                    .filter(|&id| Some(id) != self.selected),
-            )
-            .filter(move |&id| tree.can_review(id) && live(id))
-            .collect()
+        self.deletable_selection().collect()
+    }
+
+    pub(super) fn deletable_selection(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.tree.iter().flat_map(|tree| {
+            let mut live = live_nodes(tree, self.selected_set.len());
+            self.selected
+                .into_iter()
+                .chain(
+                    self.selected_set
+                        .iter()
+                        .copied()
+                        .filter(|&id| Some(id) != self.selected),
+                )
+                .filter(move |&id| tree.can_review(id) && live(id))
+        })
     }
 
     fn confirm_setting_for(&self, method: space_clean::DeleteMethod) -> bool {

@@ -298,6 +298,8 @@ impl SpaceApp {
             shortcut_editor: None,
             show_about: false,
             show_goto: false,
+            palette: None,
+            return_focus: None,
             goto_draft: "/tmp/space-smoke-fixture/alpha".into(),
             focus_goto: false,
             file_dialog: None,
@@ -1278,6 +1280,329 @@ fn enter_never_accepts_removal_after_keyboard_work_inside_the_dialog() {
         app.confirm_delete && !app.busy,
         "a lost focus must not accept"
     );
+}
+
+/// One frame as in the running app: keys first, then drawing.
+fn app_frame(
+    ctx: &egui::Context,
+    app: &mut SpaceApp,
+    size: egui::Vec2,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+        modifiers: events
+            .iter()
+            .find_map(|event| match event {
+                egui::Event::Key { modifiers, .. } => Some(*modifiers),
+                _ => None,
+            })
+            .unwrap_or_default(),
+        events,
+        ..Default::default()
+    };
+    ctx.run(input, |ctx| {
+        app.handle_keys(ctx);
+        app.ui(ctx);
+    })
+}
+
+fn key_press(key: Key, physical_key: Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+    [true, false]
+        .map(|pressed| egui::Event::Key {
+            key,
+            physical_key: Some(physical_key),
+            pressed,
+            repeat: false,
+            modifiers,
+        })
+        .into()
+}
+
+fn shows(out: &egui::FullOutput, text: &str) -> bool {
+    out.shapes.iter().any(|shape| {
+        matches!(&shape.shape, egui::Shape::Text(t)
+            if t.galley.text() == text && shape.clip_rect.contains(t.pos))
+    })
+}
+
+const COMMAND_K: egui::Modifiers = egui::Modifiers {
+    alt: false,
+    ctrl: !cfg!(target_os = "macos"),
+    shift: false,
+    mac_cmd: cfg!(target_os = "macos"),
+    command: true,
+};
+
+#[test]
+fn palette_opens_from_a_text_field_finds_commands_in_both_languages_and_runs_them() {
+    let _ui = UI_GLOBALS_LOCK.lock().unwrap_or_else(|g| g.into_inner());
+    let _restore = RestoreUiGlobals {
+        lang: i18n::get(),
+        high_contrast: theme::high_contrast(),
+        skin: theme::skin(),
+    };
+    let size = egui::vec2(1280., 800.);
+    for lang in [Lang::En, Lang::Ru] {
+        i18n::set(lang);
+        let ctx = egui::Context::default();
+        let mut app = SpaceApp::test_instance(synthetic_tree());
+        app.filter_draft = "keep me".into();
+        app.focus_filter = true;
+        for _ in 0..3 {
+            app_frame(&ctx, &mut app, size, vec![]);
+        }
+        let search = ctx
+            .memory(|m| m.focused())
+            .expect("the search box has focus");
+        // The letter on the K key of a Russian layout has no egui name.
+        app_frame(
+            &ctx,
+            &mut app,
+            size,
+            key_press(Key::Quote, Key::K, COMMAND_K),
+        );
+        assert!(app.palette.is_some());
+        assert_eq!(app.filter_draft, "keep me");
+        app_frame(&ctx, &mut app, size, vec![]);
+        let out = app_frame(&ctx, &mut app, size, vec![]);
+        assert!(shows(&out, i18n::t("Scan")), "commands show before typing");
+
+        app_frame(
+            &ctx,
+            &mut app,
+            size,
+            vec![egui::Event::Text("экспорт".into())],
+        );
+        let out = app_frame(&ctx, &mut app, size, vec![]);
+        assert_eq!(shows(&out, i18n::t("HTML report…")), lang == Lang::Ru);
+        app_frame(
+            &ctx,
+            &mut app,
+            size,
+            key_press(Key::Escape, Key::Escape, egui::Modifiers::NONE),
+        );
+        assert!(app.palette.is_none());
+        assert_eq!(
+            app.filter_draft, "keep me",
+            "Escape only closes the palette"
+        );
+        for _ in 0..3 {
+            app_frame(&ctx, &mut app, size, vec![]);
+        }
+        assert_eq!(ctx.memory(|m| m.focused()), Some(search));
+
+        // English names work in either language; Enter counts letters of its own frame.
+        app.open_palette(&ctx);
+        app_frame(&ctx, &mut app, size, vec![]);
+        let mut events = vec![egui::Event::Text("keyboard sh".into())];
+        events.extend(key_press(Key::Enter, Key::Enter, egui::Modifiers::NONE));
+        app_frame(&ctx, &mut app, size, events);
+        assert!(app.palette.is_none() && app.show_shortcuts);
+        assert!(!app.busy && !app.confirm_delete);
+        // Another dialog is open, so the palette stays out of the way.
+        app_frame(&ctx, &mut app, size, key_press(Key::K, Key::K, COMMAND_K));
+        assert!(app.palette.is_none());
+    }
+}
+
+#[test]
+fn palette_arrows_skip_commands_that_cannot_run_and_wrap() {
+    let _ui = UI_GLOBALS_LOCK.lock().unwrap_or_else(|g| g.into_inner());
+    let ctx = egui::Context::default();
+    let mut app = SpaceApp::test_instance(synthetic_tree());
+    let size = egui::vec2(640., 480.);
+    app.view = ViewMode::Sunburst;
+    app.open_palette(&ctx);
+    app_frame(&ctx, &mut app, size, vec![]);
+    app_frame(&ctx, &mut app, size, vec![egui::Event::Text("map".into())]);
+    // "Map PNG screenshot…" fits best, then the Map group: Rings, Rectangles.
+    for _ in 0..2 {
+        let down = key_press(Key::ArrowDown, Key::ArrowDown, egui::Modifiers::NONE);
+        app_frame(&ctx, &mut app, size, down);
+    }
+    let enter = key_press(Key::Enter, Key::Enter, egui::Modifiers::NONE);
+    app_frame(&ctx, &mut app, size, enter);
+    assert!(app.palette.is_none() && app.view == ViewMode::Container);
+
+    // One step up from the first match wraps to the last one.
+    app.open_palette(&ctx);
+    app_frame(&ctx, &mut app, size, vec![]);
+    app_frame(&ctx, &mut app, size, vec![egui::Event::Text("map".into())]);
+    let up = key_press(Key::ArrowUp, Key::ArrowUp, egui::Modifiers::NONE);
+    app_frame(&ctx, &mut app, size, up);
+    let enter = key_press(Key::Enter, Key::Enter, egui::Modifiers::NONE);
+    app_frame(&ctx, &mut app, size, enter);
+    assert!(app.palette.is_none() && app.file_dialog.is_none());
+
+    app.file_dialog = None;
+    app.history_back.clear();
+    app.history_fwd.clear();
+    app.open_palette(&ctx);
+    app_frame(&ctx, &mut app, size, vec![]);
+    let focus = app.focus;
+    app_frame(
+        &ctx,
+        &mut app,
+        size,
+        vec![egui::Event::Text("forward".into())],
+    );
+    let out = app_frame(&ctx, &mut app, size, vec![]);
+    assert!(shows(&out, i18n::t("Not available now")));
+    app_frame(
+        &ctx,
+        &mut app,
+        size,
+        key_press(Key::Enter, Key::Enter, egui::Modifiers::NONE),
+    );
+    assert!(app.palette.is_some(), "nothing to run keeps it open");
+    assert_eq!(app.focus, focus);
+}
+
+#[test]
+fn palette_hands_the_focus_on_and_ignores_a_held_key() {
+    let _ui = UI_GLOBALS_LOCK.lock().unwrap_or_else(|g| g.into_inner());
+    let size = egui::vec2(1280., 800.);
+    let plain = |key| key_press(key, key, egui::Modifiers::NONE);
+    let opened = |app: &mut SpaceApp, ctx: &egui::Context| {
+        app_frame(ctx, app, size, key_press(Key::K, Key::K, COMMAND_K));
+        for _ in 0..2 {
+            app_frame(ctx, app, size, vec![]);
+        }
+        assert!(app.palette.is_some());
+    };
+    let ctx = egui::Context::default();
+    let mut app = SpaceApp::test_instance(synthetic_tree());
+    app.focus_filter = true;
+    for _ in 0..3 {
+        app_frame(&ctx, &mut app, size, vec![]);
+    }
+    let search = ctx.memory(|m| m.focused()).unwrap();
+
+    // Tab and a click outside both leave the focus where it was before.
+    opened(&mut app, &ctx);
+    app_frame(&ctx, &mut app, size, plain(Key::Tab));
+    app_frame(&ctx, &mut app, size, vec![]);
+    app_frame(&ctx, &mut app, size, click_at(egui::pos2(20., 780.)));
+    for _ in 0..4 {
+        app_frame(&ctx, &mut app, size, vec![]);
+    }
+    assert!(app.palette.is_none());
+    assert_eq!(ctx.memory(|m| m.focused()), Some(search));
+
+    // A command that opens a text field leaves the cursor in it.
+    for (query, field_is_search) in [("search this", true), ("go to folder", false)] {
+        ctx.memory_mut(|m| m.surrender_focus(search));
+        opened(&mut app, &ctx);
+        let mut events = vec![egui::Event::Text(query.into())];
+        events.extend(plain(Key::Enter));
+        app_frame(&ctx, &mut app, size, events);
+        for _ in 0..4 {
+            app_frame(&ctx, &mut app, size, vec![]);
+        }
+        let focused = ctx.memory(|m| m.focused()).expect("a field has the focus");
+        assert_eq!(focused == search, field_is_search);
+        assert_eq!(app.show_goto, !field_is_search);
+        app.show_goto = false;
+    }
+    for _ in 0..2 {
+        app_frame(&ctx, &mut app, size, vec![]);
+    }
+
+    // Down twice and back once with Tab stops on the second row.
+    app.view = ViewMode::Sunburst;
+    opened(&mut app, &ctx);
+    app_frame(&ctx, &mut app, size, vec![egui::Event::Text("map".into())]);
+    for modifiers in [
+        egui::Modifiers::NONE,
+        egui::Modifiers::NONE,
+        egui::Modifiers::NONE,
+        egui::Modifiers::SHIFT,
+    ] {
+        app_frame(
+            &ctx,
+            &mut app,
+            size,
+            key_press(Key::Tab, Key::Tab, modifiers),
+        );
+    }
+    app_frame(&ctx, &mut app, size, plain(Key::Enter));
+    assert!(app.view == ViewMode::Container);
+
+    // egui marks a key as repeated while it stays down across frames.
+    let hold = || key_press(Key::K, Key::K, COMMAND_K)[..1].to_vec();
+    for _ in 0..6 {
+        app_frame(&ctx, &mut app, size, hold());
+        assert!(app.palette.is_some());
+    }
+}
+
+#[test]
+fn palette_keeps_the_chosen_file_when_a_rescan_replaces_the_tree() {
+    let _ui = UI_GLOBALS_LOCK.lock().unwrap_or_else(|g| g.into_inner());
+    let ctx = egui::Context::default();
+    let size = egui::vec2(1280., 800.);
+    for kept in [true, false] {
+        let mut app = SpaceApp::test_instance(synthetic_tree());
+        app.open_palette(&ctx);
+        app_frame(&ctx, &mut app, size, vec![]);
+        app_frame(
+            &ctx,
+            &mut app,
+            size,
+            vec![egui::Event::Text("big.bin".into())],
+        );
+        let down = key_press(Key::ArrowDown, Key::ArrowDown, egui::Modifiers::NONE);
+        app_frame(&ctx, &mut app, size, down);
+        let mut tree = synthetic_tree();
+        if !kept {
+            // Another file now has the old id.
+            tree.nodes[2].name = "other big.bin".into();
+        }
+        app.tree = Some(Arc::new(tree));
+        app.caches.bump_tree_epoch();
+        let enter = key_press(Key::Enter, Key::Enter, egui::Modifiers::NONE);
+        app_frame(&ctx, &mut app, size, enter);
+        assert_eq!(app.palette.is_none(), kept);
+    }
+}
+
+#[test]
+fn palette_finds_files_and_selects_them_in_folders() {
+    let _ui = UI_GLOBALS_LOCK.lock().unwrap_or_else(|g| g.into_inner());
+    let ctx = egui::Context::default();
+    let mut tree = synthetic_tree();
+    let parent = tree.nodes[5].parent.unwrap();
+    // An entry detached by an earlier removal still sits in the array.
+    let mut removed = tree.nodes[2].clone();
+    removed.name = "big.bin.gone".into();
+    removed.parent = Some(parent);
+    tree.nodes.push(removed);
+    let mut app = SpaceApp::test_instance(tree);
+    app.mode = Mode::Home;
+    app.filter.query = "hides everything".into();
+    let size = egui::vec2(1280., 800.);
+    app.open_palette(&ctx);
+    app_frame(&ctx, &mut app, size, vec![]);
+    app_frame(
+        &ctx,
+        &mut app,
+        size,
+        vec![egui::Event::Text("BIG.b".into())],
+    );
+    app_frame(&ctx, &mut app, size, vec![]);
+    let out = app_frame(&ctx, &mut app, size, vec![]);
+    assert!(shows(&out, "big.bin") && !shows(&out, "big.bin.gone"));
+    let row = label_center(
+        &out,
+        "big.bin",
+        egui::Rect::from_min_size(egui::Pos2::ZERO, size),
+    );
+    app_frame(&ctx, &mut app, size, click_at(row));
+    assert!(app.palette.is_none() && app.mode == Mode::Explore);
+    assert_eq!(app.selected, Some(NodeId(2)));
+    assert!(!app.filter.is_active());
+    assert_eq!(app.review, [NodeId(2)], "the basket is untouched");
 }
 
 #[test]

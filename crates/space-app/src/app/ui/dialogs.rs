@@ -27,6 +27,7 @@ pub(super) fn window(title: &'static str, ctx: &egui::Context) -> egui::Window<'
 
 impl SpaceApp {
     pub(super) fn dialogs(&mut self, ctx: &egui::Context) {
+        self.palette_dialog(ctx);
         self.shortcuts_dialog(ctx);
         self.goto_dialog(ctx);
         self.review_dialog(ctx);
@@ -94,7 +95,7 @@ impl SpaceApp {
                 egui::TextEdit::singleline(&mut self.goto_draft)
                     .hint_text(t("/Users/you/Library/Caches")),
             );
-            if self.focus_goto {
+            if self.focus_goto && ui.memory(|m| m.top_modal_layer().is_none()) {
                 edit.request_focus();
                 self.focus_goto = false;
             }
@@ -183,6 +184,7 @@ impl SpaceApp {
                         ui.end_row();
                     }
                     for (keys, action) in [
+                        ("⌘K", "Find a command, file or folder"),
                         ("⌘O", "Choose a folder to scan"),
                         ("F11   ⌃⌘F", "Toggle full screen"),
                         ("⌘L", "Go to folder"),

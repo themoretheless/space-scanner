@@ -15,7 +15,9 @@ use crate::i18n::t;
 use crate::icons::{self, Icon};
 use crate::theme::metrics::{S2, S3, S4, S6};
 use crate::theme::{type_scale, ACCENT, BORDER, DANGER, MUTED, PANEL_2, SAFE, TEXT};
-use crate::widgets::{caption, count_noun, danger, path_size_row, primary, secondary, text_width};
+use crate::widgets::{
+    caption, clipped_line, count_noun, danger, path_size_row, primary, secondary, text_width,
+};
 
 const ROW_H: f32 = 44.0;
 
@@ -461,21 +463,20 @@ fn paint_group(
     icons::paint(painter, chevron, at(8.0, 16.0), tint);
     painter.rect_filled(at(26.0, 9.0), 2, group.key.color());
     let left = rect.left() + 40.0;
-    let line = |text: &str, font: egui::FontId, color| {
-        let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
-        let width = (rect.right() - left - S3).max(40.0);
-        job.wrap = egui::text::TextWrapping::truncate_at_width(width);
-        painter.layout_job(job)
-    };
-    let name = line(
+    let width = (rect.right() - left - S3).max(40.0);
+    let name = clipped_line(
+        painter,
         title,
         egui::FontId::proportional(type_scale::body()),
         TEXT(),
+        width,
     );
-    let place = line(
+    let place = clipped_line(
+        painter,
         &group.location,
         egui::FontId::monospace(type_scale::mono()),
         MUTED(),
+        width,
     );
     let y = rect.center().y - (name.size().y + place.size().y) * 0.5;
     let place_y = y + name.size().y;

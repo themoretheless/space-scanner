@@ -135,6 +135,10 @@ impl AppCaches {
         })
     }
 
+    pub(super) fn tree_epoch(&self) -> u64 {
+        self.tree_epoch.get()
+    }
+
     pub(super) fn bump_tree_epoch(&self) {
         self.tree_epoch.set(self.tree_epoch.get().wrapping_add(1));
     }

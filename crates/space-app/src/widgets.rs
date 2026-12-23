@@ -40,6 +40,33 @@ pub fn text_width(ui: &Ui, text: &str, font: egui::FontId) -> f32 {
     })
 }
 
+/// One line of text, shortened with an ellipsis to fit `width`.
+pub fn clipped_line(
+    painter: &egui::Painter,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(24.0));
+    painter.layout_job(job)
+}
+
+/// A path as people read it, with the home folder as `~`.
+pub fn home_path(path: &std::path::Path) -> String {
+    let home = directories::BaseDirs::new();
+    match home.and_then(|dirs| {
+        path.strip_prefix(dirs.home_dir())
+            .ok()
+            .map(ToOwned::to_owned)
+    }) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => std::path::Path::new("~").join(rest).display().to_string(),
+        None => path.display().to_string(),
+    }
+}
+
 /// Secondary text at caption size.
 pub fn caption(text: impl Into<String>) -> RichText {
     let text: String = text.into();
