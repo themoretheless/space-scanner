@@ -927,9 +927,29 @@ Linux container, 4 cores, release build, warm cache, synthetic home with 135,000
 | Peak memory of the profile process | 4.4 GB | 13 MB |
 | Scan, medians of three paired runs | 552–585 ms | 320–327 ms |
 
-JSON reports (73 findings, 136,884,289 bytes) were byte-identical before and after. The
-first run after a catalog, preference or version change still pays the full load. One run
+JSON reports (73 findings, 136,884,289 bytes) were byte-identical before and after. One run
 after dropping the page cache loaded the rules in 31 ms. macOS and Windows were not measured.
+
+### First run: scan index
+
+A missing scan set used to load the whole catalog. A 3.9 MB scan index now replaces that:
+it holds the default-on rules for the platform and, per source file, the categories, tags
+and id hashes of the default-off ones. Changed preferences parse only the files that can
+hold newly enabled rules. `space-tools` writes the index into the bundle
+(`Contents/rules/_scan-index.bin`), so the first scan after an install or update does not
+parse the catalog. Its key covers every source digest and the code that reads it; an index
+that does not match is ignored and built from the sources, in the user cache.
+
+| Load rules for a scan, scan set missing | Before | After |
+|---|---:|---:|
+| App bundle, empty cache | 10.8 s, 4.4 GB | 0.11 s, 22 MB |
+| App bundle, empty cache, cold page cache (one run) | not measured | 0.34 s |
+| No bundled index (`cargo run`), empty cache | 10.8 s, 4.4 GB | 7.8 s, 225 MB |
+| Preferences changed, index present | 2.8 s, 4.4 GB | 0.04–0.3 s, 20–59 MB |
+
+Preferences that reach more than half of the files, such as turning everything on, still
+load the catalog. So does the Rules window. A first scan no longer builds the catalog cache
+for it, so its first opening parses the catalog itself.
 
 ```bash
 cargo build -p space-clean --release --example phase_profile

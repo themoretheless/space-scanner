@@ -941,6 +941,8 @@ fn assemble_bundle(
             fs::copy(entry.path(), dest)?;
         }
     }
+    // Must follow the copy and precede signing: it describes the bundled rules.
+    space_clean::write_bundled_scan_index(&app.join("Contents/rules"))?;
     if let Some(icon) = icon {
         fs::copy(icon, app.join("Contents/Resources/AppIcon.icns"))?;
     }
@@ -1236,13 +1238,14 @@ mod tests {
         fs::create_dir_all(rules.join("curated")).unwrap();
         fs::write(
             rules.join("curated/sample.yaml"),
-            "pack: sample\nrules: []\n",
+            "rules:\n- {id: sample, name: n, description: d, paths: [/tmp/x]}\n",
         )
         .unwrap();
 
         bundle_app(&bin, &rules, &app, false).unwrap();
         assert!(app.join("Contents/MacOS/SpaceScanner").is_file());
         assert!(app.join("Contents/rules/curated/sample.yaml").is_file());
+        assert!(app.join("Contents/rules/_scan-index.bin").is_file());
         let plist = fs::read_to_string(app.join("Contents/Info.plist")).unwrap();
         assert!(plist.contains("com.themoretheless.space-scanner"));
         assert!(plist.contains(env!("CARGO_PKG_VERSION")));
@@ -1279,8 +1282,16 @@ mod tests {
         let rules = f.0.join("rules");
         fs::create_dir_all(rules.join("generated")).unwrap();
         fs::create_dir_all(rules.join("categories")).unwrap();
-        fs::write(rules.join("generated/g.yaml"), b"g").unwrap();
-        fs::write(rules.join("categories/c.yaml"), b"c").unwrap();
+        fs::write(
+            rules.join("generated/g.yaml"),
+            "rules:\n- {id: g, name: n, description: d, paths: [/tmp/x]}\n",
+        )
+        .unwrap();
+        fs::write(
+            rules.join("categories/c.yaml"),
+            "rules:\n- {id: c, name: n, description: d, paths: [/tmp/x]}\n",
+        )
+        .unwrap();
         let icon = f.0.join("AppIcon.icns");
         fs::write(&icon, b"icns").unwrap();
         let app = f.0.join("dist/SpaceScanner.app");
