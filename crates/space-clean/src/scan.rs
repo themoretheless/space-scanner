@@ -1010,6 +1010,14 @@ fn collect_under(
         } else if file_type.is_file() {
             progress.files_seen = progress.files_seen.saturating_add(1);
         }
+        // Most files under a broad root match no pattern. Drop them by name before
+        // the protection lookup and `stat`; a match still goes through both.
+        if deep && !file_type.is_dir() {
+            let rel = Candidate::new(path.strip_prefix(root).unwrap_or(path));
+            if !matches_either(&globs.include, &rel, &Candidate::new(path)) {
+                continue;
+            }
+        }
         if !path.starts_with(root) || is_never_touch_normalized(path) {
             if file_type.is_dir() {
                 walker.skip_current_dir();
@@ -1094,18 +1102,18 @@ fn consider_path(
     progress: &mut JunkScanProgress,
     on_progress: &mut ProgressReporter<impl FnMut(JunkScanProgress)>,
 ) -> Option<Finding> {
-    let meta = path.symlink_metadata().ok()?;
-    // Do not follow symlinks for deletion candidates
-    if meta.file_type().is_symlink() || crate::cloud::is_placeholder(&meta) {
-        return None;
-    }
-
+    // Patterns need no filesystem call, so they run before the `stat`.
     let rel = Candidate::new(path.strip_prefix(root).unwrap_or(path));
     let full = Candidate::new(path);
     if matches_either(&globs.exclude, &rel, &full) {
         return None;
     }
     if !globs.include.is_empty() && !matches_either(&globs.include, &rel, &full) {
+        return None;
+    }
+    let meta = path.symlink_metadata().ok()?;
+    // Do not follow symlinks for deletion candidates
+    if meta.file_type().is_symlink() || crate::cloud::is_placeholder(&meta) {
         return None;
     }
     if !has_required_ancestor_marker(path, root, &globs.required_ancestor, markers) {

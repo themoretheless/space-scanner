@@ -906,3 +906,34 @@ All 36 GUI launches returned 512 findings (2 MiB) and eight downloads
 (9,830,400 bytes) using 1,964 rules. Four separate untimed item reports
 on the earlier image matched the [per-file digest](#replication-after-platform-checks),
 including the checked findings and unchecked downloads.
+
+## Quick clean: scan set and name-first matching (December 2026)
+
+Phase timings showed that loading the catalog, not walking the disk, dominated Quick
+clean: a default scan runs 1,838 rules on Linux but decoded the whole catalog for them.
+`load_scan_set` now keeps the selected rules in a separate 1.4 MB file. Its key covers
+the source contents, parser, tag and selection code, host platform and preferences, so
+any change selects from the full catalog again. Age overrides are applied while scanning
+and are not part of the key. The Rules window still loads the full catalog.
+
+Under broad roots such as `~/.cache`, files are now matched by name before the
+protection lookup and `stat`. Files that match still go through both.
+
+Linux container, 4 cores, release build, warm cache, synthetic home with 135,000 entries:
+
+| Operation | Before | After |
+|---|---:|---:|
+| Load rules for a scan, catalog cached on disk | 3.6–3.8 s | 16–22 ms |
+| Peak memory of the profile process | 4.4 GB | 13 MB |
+| Scan, medians of three paired runs | 552–585 ms | 320–327 ms |
+
+JSON reports (73 findings, 136,884,289 bytes) were byte-identical before and after. The
+first run after a catalog, preference or version change still pays the full load. One run
+after dropping the page cache loaded the rules in 31 ms. macOS and Windows were not measured.
+
+```bash
+cargo build -p space-clean --release --example phase_profile
+HOME=/path/to/fixture target/release/examples/phase_profile 5 report.json
+# The full catalog, as the Rules window loads it:
+PHASE_CATALOG=1 HOME=/path/to/fixture target/release/examples/phase_profile 5
+```

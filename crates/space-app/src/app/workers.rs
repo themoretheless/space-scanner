@@ -820,7 +820,7 @@ impl SpaceApp {
         if let Err(error) = spawn_bg("space-rule-load", move || {
             let result = space_clean::RuleManager::load_default()
                 .map(|mut mgr| {
-                    flags.apply_to_rule_prefs(&mut mgr.prefs, &mgr.pack);
+                    flags.apply_to_rule_prefs(&mut mgr.prefs);
                     let present = space_clean::rules_present_on_disk(
                         mgr.index()
                             .host_positions()
@@ -875,21 +875,20 @@ impl SpaceApp {
             let mut prefs = prefs.unwrap_or_else(space_clean::RulePrefs::load);
             let cancel_check = Arc::clone(&cancel);
             let result = (|| {
-                let pack =
-                    space_clean::RulePack::load_many_shared(&space_clean::default_rules_dirs())?;
-                prefs.migrate_catalog_aliases(&space_clean::default_rules_dirs())?;
-                flags.apply_to_rule_prefs(&mut prefs, &pack);
-                let mgr = space_clean::RuleManager { pack, prefs };
+                let dirs = space_clean::default_rules_dirs();
+                prefs.migrate_catalog_aliases(&dirs)?;
+                flags.apply_to_rule_prefs(&mut prefs);
+                // Only the selected rules: the full catalog is for the Rules window.
+                let rules = space_clean::load_scan_set(&dirs, &prefs)?;
                 let opts = space_clean::ScanOptions {
                     categories: Vec::new(),
                     include_disabled: false,
                     min_age_override: None,
-                    prefs_min_age: mgr.prefs.min_age.clone(),
+                    prefs_min_age: prefs.min_age,
                     cancel: Some(cancel),
                 };
-                let rules = mgr.scan_rules(&[]);
                 let progress_tx = tx.clone();
-                space_clean::scan_rules_with_progress(rules, &opts, move |progress| {
+                space_clean::scan_rules_with_progress(&rules, &opts, move |progress| {
                     update_progress(&progress_tx, BgMsg::JunkScanProgress { gen, progress });
                 })
             })()

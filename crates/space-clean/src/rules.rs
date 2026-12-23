@@ -811,6 +811,92 @@ fn prune_superseded_catalog_caches(current: &Path) {
     }
 }
 
+/// Rules one scan needs, kept apart from the full catalog. A default scan runs a
+/// couple of thousand rules out of roughly a million, and decoding the whole
+/// catalog for them costs seconds and gigabytes.
+///
+/// The key covers the catalog key (sources, parser, tags), the selection code,
+/// the host platform and the preferences that decide the selection.
+fn scan_set_path(
+    fingerprint: &SourceFingerprint,
+    prefs: &crate::manager::RulePrefs,
+) -> Option<(PathBuf, blake3::Hash)> {
+    let (catalog, key) = catalog_cache_path(fingerprint)?;
+    // Age overrides are applied while scanning and never change the selection.
+    let selection = crate::manager::RulePrefs {
+        min_age: BTreeMap::new(),
+        ..prefs.clone()
+    };
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"scan-set-v1");
+    hash.update(key.as_bytes());
+    hash.update(include_bytes!("manager.rs"));
+    hash.update(host_platform_name().as_bytes());
+    hash.update(&bincode::serialize(&selection).ok()?);
+    // Not `.bin`: pruning superseded catalogs must leave this file alone.
+    Some((catalog.with_extension("scanset"), hash.finalize()))
+}
+
+fn read_scan_set(path: &Path, key: &blake3::Hash) -> Option<Vec<Rule>> {
+    use bincode::Options;
+    let bytes = fs::read(path).ok()?;
+    let (stored_key, bytes) = bytes.split_at_checked(32)?;
+    let (checksum, payload) = bytes.split_at_checked(32)?;
+    if stored_key != key.as_bytes() || blake3::hash(payload).as_bytes() != checksum {
+        return None;
+    }
+    bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .with_limit(payload.len() as u64)
+        .reject_trailing_bytes()
+        .deserialize(payload)
+        .ok()
+}
+
+fn write_scan_set(path: &Path, key: &blake3::Hash, rules: &[Rule]) -> Result<()> {
+    let payload = bincode::serialize(rules)?;
+    let mut bytes = Vec::with_capacity(payload.len() + 64);
+    bytes.extend_from_slice(key.as_bytes());
+    bytes.extend_from_slice(blake3::hash(&payload).as_bytes());
+    bytes.extend_from_slice(&payload);
+    write_atomic(path, &bytes)
+}
+
+/// The rules [`crate::RuleManager::scan_rules`] selects for `prefs`, in the same
+/// order, without decoding the full catalog when nothing changed since the last
+/// call. Any change to the sources or preferences selects from the catalog again.
+pub fn load_scan_set(dirs: &[PathBuf], prefs: &crate::manager::RulePrefs) -> Result<Vec<Rule>> {
+    let fingerprint = source_fingerprint(dirs)?;
+    let target = scan_set_path(&fingerprint, prefs);
+    load_scan_set_at(dirs, prefs, &fingerprint, target)
+}
+
+fn load_scan_set_at(
+    dirs: &[PathBuf],
+    prefs: &crate::manager::RulePrefs,
+    fingerprint: &SourceFingerprint,
+    target: Option<(PathBuf, blake3::Hash)>,
+) -> Result<Vec<Rule>> {
+    if let Some(rules) = target
+        .as_ref()
+        .and_then(|(path, key)| read_scan_set(path, key))
+    {
+        return Ok(rules);
+    }
+    let manager = crate::manager::RuleManager {
+        pack: RulePack::load_many_shared(dirs)?,
+        prefs: prefs.clone(),
+    };
+    let rules: Vec<Rule> = manager.scan_rules(&[]).into_iter().cloned().collect();
+    if let Some((path, key)) = target {
+        // Sources edited meanwhile would be saved under the wrong key.
+        if source_fingerprint(dirs)? == *fingerprint {
+            let _ = write_scan_set(&path, &key, &rules);
+        }
+    }
+    Ok(rules)
+}
+
 static SHARED_PACK: Mutex<Option<(SourceFingerprint, Arc<RulePack>)>> = Mutex::new(None);
 
 // ---------------------------------------------------------------------------
@@ -1391,8 +1477,12 @@ pub fn enrich_rule_kind(rule: &mut Rule) {
 mod tests {
     use super::*;
 
+    /// The shared catalog is one slot per process, so tests that load through it take turns.
+    static SHARED_PACK_TESTS: Mutex<()> = Mutex::new(());
+
     #[test]
     fn shared_catalog_invalidates_on_content_addition_removal_and_errors() {
+        let _shared = SHARED_PACK_TESTS.lock().unwrap_or_else(|p| p.into_inner());
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
         let path = root.join("rules.yaml");
@@ -1508,6 +1598,74 @@ mod tests {
         let encoded = encode_catalog_cache(&key, &mut pack).unwrap();
         write_catalog_cache(&path, &encoded).unwrap();
         assert!(read_catalog_cache(&path, &key).is_some());
+    }
+
+    #[test]
+    fn scan_set_matches_the_catalog_and_follows_every_input() {
+        let _shared = SHARED_PACK_TESTS.lock().unwrap_or_else(|p| p.into_inner());
+        let temp = tempfile::tempdir().unwrap();
+        let rules_dir = temp.path().join("rules");
+        fs::create_dir(&rules_dir).unwrap();
+        let file = rules_dir.join("a.yaml");
+        let yaml = |name: &str| {
+            format!(
+                "rules:\n\
+                 - {{id: on, description: d, name: {name}, category: logs, tags: [cookies], paths: [/tmp/a]}}\n\
+                 - {{id: off, description: d, name: Off, category: caches, default_enabled: false, paths: [/tmp/b]}}\n\
+                 - {{id: listed, description: d, name: Listed, risk: report-only, paths: [/tmp/c]}}\n"
+            )
+        };
+        fs::write(&file, yaml("First")).unwrap();
+        let dirs = [rules_dir];
+        let cache = temp.path().join("x.scanset");
+        let load = |prefs: &crate::manager::RulePrefs| {
+            let fingerprint = source_fingerprint(&dirs).unwrap();
+            let key = scan_set_path(&fingerprint, prefs).unwrap().1;
+            let hit = read_scan_set(&cache, &key).is_some();
+            let rules =
+                load_scan_set_at(&dirs, prefs, &fingerprint, Some((cache.clone(), key))).unwrap();
+            let manager = crate::manager::RuleManager {
+                pack: Arc::new(RulePack::load_many(&dirs).unwrap()),
+                prefs: prefs.clone(),
+            };
+            let expected: Vec<Rule> = manager.scan_rules(&[]).into_iter().cloned().collect();
+            assert_eq!(
+                serde_json::to_value(&rules).unwrap(),
+                serde_json::to_value(&expected).unwrap()
+            );
+            (hit, rules)
+        };
+        let ids = |rules: &[Rule]| rules.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+
+        let mut prefs = crate::manager::RulePrefs::default();
+        let (hit, rules) = load(&prefs);
+        assert_eq!((hit, ids(&rules)), (false, vec!["on".to_string()]));
+        assert!(
+            load(&prefs).0,
+            "an unchanged catalog is served from the file"
+        );
+
+        prefs.min_age.insert("on".into(), 9);
+        assert!(load(&prefs).0, "ages do not change the selection");
+        prefs.rules.insert("off".into(), true);
+        let (hit, rules) = load(&prefs);
+        assert_eq!((hit, ids(&rules)), (false, vec!["off".into(), "on".into()]));
+        prefs.tags_off.insert("cookies".into());
+        assert_eq!(ids(&load(&prefs).1), ["off"]);
+        prefs.include_report_only = true;
+        assert_eq!(ids(&load(&prefs).1), ["listed", "off"]);
+
+        prefs = Default::default();
+        load(&prefs);
+        fs::write(&file, yaml("Second one")).unwrap();
+        let (hit, rules) = load(&prefs);
+        assert_eq!((hit, rules[0].name.as_str()), (false, "Second one"));
+
+        let mut bytes = fs::read(&cache).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        fs::write(&cache, bytes).unwrap();
+        assert!(!load(&prefs).0, "a damaged file is rebuilt");
+        assert!(load(&prefs).0);
     }
 
     #[test]
