@@ -12,7 +12,7 @@ use crate::icons::{self, Icon};
 use crate::junk_panel::{self, JunkGroup};
 use crate::theme::metrics::{S2, S3, S4};
 use crate::theme::type_scale;
-use crate::theme::{ACCENT, BG, BORDER, DANGER, MUTED, PANEL, TEXT};
+use crate::theme::{ACCENT, BG, BORDER, DANGER, MUTED, PANEL, SAFE, TEXT};
 use crate::volumes;
 use crate::widgets::{caption, divider, empty_state, format_age, meter, page_column, secondary};
 
@@ -99,6 +99,13 @@ impl SpaceApp {
                                 }
                             }
 
+                            if self.quick_clean_lanes(ui, d) {
+                                // The Automatic section hides report-only rules.
+                                self.rules.section = crate::rules_panel::Section::Manual;
+                                self.rules.category = None;
+                                open_rules = true;
+                            }
+
                             junk_panel::draw_group_card(
                                 ui,
                                 &mut self.junk,
@@ -144,30 +151,7 @@ impl SpaceApp {
                                 ui.add_space(S3);
                             }
 
-                            let (ro_count, ro_bytes) = self.junk.report_only_stats();
-                            if ro_count > 0 {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(crate::widgets::caption(crate::tr!(
-                                        "Listed only, never removed automatically: {} items · {}",
-                                        ro_count,
-                                        crate::i18n::bytes(ro_bytes)
-                                    )));
-                                    if ui
-                                        .add(secondary("Review in Rules"))
-                                        .on_hover_text(t(
-                                            "Open the Rules window to inspect list-only findings",
-                                        ))
-                                        .clicked()
-                                    {
-                                        // The Automatic section hides report-only rules.
-                                        self.rules.section = crate::rules_panel::Section::Manual;
-                                        self.rules.category = None;
-                                        open_rules = true;
-                                    }
-                                });
-                                ui.add_space(S3);
-                            }
-
+                            let (ro_count, _) = self.junk.report_only_stats();
                             if self.snapshots_card(ui) {
                                 open_tm = true;
                             }
@@ -210,6 +194,188 @@ impl SpaceApp {
         if let Some(path) = reveal {
             crate::widgets::reveal_in_os(&path);
         }
+    }
+
+    /// Three lanes: what is safe, what is worth a look, what is only shown.
+    /// Returns true when "Review in Rules" was clicked.
+    fn quick_clean_lanes(&mut self, ui: &mut egui::Ui, d: Density) -> bool {
+        if self.junk.report().is_none() {
+            return false;
+        }
+        let safe = self.junk.lane_rows(Some(JunkGroup::Safe));
+        let review = self.junk.lane_rows(Some(JunkGroup::Review));
+        let listed = self.junk.lane_rows(None);
+        let downloads = (self.downloads.items().len(), self.downloads.total_bytes());
+        if safe.is_empty() && review.is_empty() && listed.is_empty() && downloads.0 == 0 {
+            return false;
+        }
+        let mut open_rules = false;
+        let mut toggle: Option<(JunkGroup, String, bool)> = None;
+        let mut focus: Option<(JunkGroup, String)> = None;
+        let mut downloads_all: Option<bool> = None;
+        let total = |rows: &[junk_panel::LaneRow]| {
+            rows.iter().map(|r| r.bytes).fold(0u64, u64::saturating_add)
+        };
+        // (title, hint, color, group, rows, total bytes)
+        type Lane<'a> = (
+            &'a str,
+            &'a str,
+            egui::Color32,
+            Option<JunkGroup>,
+            &'a [junk_panel::LaneRow],
+            u64,
+        );
+        let lanes: [Lane; 3] = [
+            (
+                "WITHOUT RISK",
+                "Selected right away",
+                SAFE(),
+                Some(JunkGroup::Safe),
+                &safe,
+                total(&safe),
+            ),
+            (
+                "WORTH A LOOK",
+                "You decide",
+                ACCENT(),
+                Some(JunkGroup::Review),
+                &review,
+                total(&review).saturating_add(downloads.1),
+            ),
+            (
+                "ONLY SHOWN",
+                "Your data, never removed",
+                MUTED(),
+                None,
+                &listed,
+                total(&listed),
+            ),
+        ];
+        let columns = if d == Density::Narrow { 1 } else { 3 };
+        ui.columns(columns, |cols| {
+            for (i, (title, hint, color, group, rows, bytes)) in lanes.into_iter().enumerate() {
+                let ui = &mut cols[i % columns];
+                egui::Frame::new()
+                    .fill(PANEL())
+                    .stroke(egui::Stroke::new(1.0_f32, BORDER()))
+                    .corner_radius(10)
+                    .inner_margin(egui::Margin::same(S3 as i8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(caption(title).color(color).strong());
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if bytes > 0 {
+                                    ui.label(RichText::new(crate::i18n::bytes(bytes)).strong());
+                                }
+                            });
+                        });
+                        ui.label(caption(hint));
+                        ui.add_space(S2);
+                        let empty = rows.is_empty()
+                            && !(group == Some(JunkGroup::Review) && downloads.0 > 0);
+                        if empty {
+                            ui.label(caption("Nothing here"));
+                        }
+                        let row = |ui: &mut egui::Ui,
+                                   check: Option<(bool, bool)>,
+                                   name: &str,
+                                   count: usize,
+                                   bytes: u64|
+                         -> (bool, bool) {
+                            let (mut toggled, mut clicked) = (false, false);
+                            ui.horizontal(|ui| {
+                                if let Some((on, partial)) = check {
+                                    let mut value = on;
+                                    let response = ui.add(
+                                        egui::Checkbox::without_text(&mut value)
+                                            .indeterminate(partial),
+                                    );
+                                    response.widget_info(|| {
+                                        egui::WidgetInfo::selected(
+                                            egui::WidgetType::Checkbox,
+                                            true,
+                                            on,
+                                            name,
+                                        )
+                                    });
+                                    toggled = response.changed();
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(crate::i18n::bytes(bytes)).color(TEXT()),
+                                    );
+                                    ui.label(caption(crate::i18n::count(count, "item")));
+                                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                        clicked = ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(name).color(TEXT()),
+                                                )
+                                                .frame(false)
+                                                .truncate(),
+                                            )
+                                            .on_hover_text(t("Show the items below"))
+                                            .clicked();
+                                    });
+                                });
+                            });
+                            (toggled, clicked)
+                        };
+                        for r in rows {
+                            let name = t(&junk_panel::cat_title(&r.category)).to_owned();
+                            let check = group.map(|_| {
+                                (
+                                    r.selected == r.count,
+                                    r.selected > 0 && r.selected < r.count,
+                                )
+                            });
+                            let (toggled, clicked) = row(ui, check, &name, r.count, r.bytes);
+                            if let Some(g) = group {
+                                if toggled {
+                                    toggle = Some((g, r.category.clone(), r.selected < r.count));
+                                }
+                                if clicked {
+                                    focus = Some((g, r.category.clone()));
+                                }
+                            }
+                        }
+                        if group == Some(JunkGroup::Review) && downloads.0 > 0 {
+                            let sel = self.downloads.selected_count();
+                            let (toggled, _) = row(
+                                ui,
+                                Some((sel == downloads.0, sel > 0 && sel < downloads.0)),
+                                t("Downloads"),
+                                downloads.0,
+                                downloads.1,
+                            );
+                            if toggled {
+                                downloads_all = Some(sel < downloads.0);
+                            }
+                        }
+                        if group.is_none() && !rows.is_empty() {
+                            ui.add_space(S2);
+                            open_rules |= ui
+                                .add(secondary("Review in Rules"))
+                                .on_hover_text(t(
+                                    "Open the Rules window to inspect list-only findings",
+                                ))
+                                .clicked();
+                        }
+                    });
+                ui.add_space(S3);
+            }
+        });
+        if let Some((group, category, on)) = toggle {
+            self.junk.set_category_selected(group, &category, on);
+        }
+        if let Some((group, category)) = focus {
+            self.junk.focus_category(group, &category);
+        }
+        if let Some(on) = downloads_all {
+            self.downloads.set_all(on);
+        }
+        open_rules
     }
 
     fn quick_clean_header_card(

@@ -3792,9 +3792,7 @@ fn report_only_card_opens_the_manual_rules_section_without_empty_state() {
         })
         .collect();
     assert!(
-        texts
-            .iter()
-            .any(|t| t.galley.text().starts_with("Listed only, never removed")),
+        texts.iter().any(|t| t.galley.text() == "ONLY SHOWN"),
         "list-only findings must be advertised on the Clean page"
     );
     assert!(
@@ -4317,4 +4315,95 @@ fn folder_details_show_what_quick_clean_found_inside_and_link_to_it() {
         );
         assert!(matches!(app.mode, Mode::Clean));
     }
+}
+
+#[test]
+fn quick_clean_lanes_sort_findings_and_toggle_or_open_a_category() {
+    let _ui = UI_GLOBALS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _restore = RestoreUiGlobals {
+        lang: i18n::get(),
+        high_contrast: theme::high_contrast(),
+        skin: theme::skin(),
+    };
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440., 900.));
+    let finding =
+        |path: &str, category: &str, risk: &str, report_only: bool| space_clean::Finding {
+            rule_id: "lane.case".into(),
+            category: category.into(),
+            risk: risk.into(),
+            path: path.into(),
+            bytes: 3 << 20,
+            is_dir: true,
+            report_only,
+            root: None,
+            min_age_days: 0,
+            modified_unix: None,
+        };
+    for lang in [Lang::En, Lang::Ru] {
+        i18n::set(lang);
+        let mut app = SpaceApp::test_instance(synthetic_tree());
+        app.mode = Mode::Clean;
+        app.junk.set_report(space_clean::ScanReport {
+            total_bytes: 9 << 20,
+            findings: vec![
+                finding("/tmp/lanes/cache", "caches", "low", false),
+                finding("/tmp/lanes/docker", "devops-infra", "medium", false),
+                finding("/tmp/lanes/vm", "dev", "low", true),
+            ],
+            rules_matched: 1,
+            rules_scanned: 1,
+            skipped_roots: vec![],
+        });
+        assert_eq!(
+            app.junk.lane_rows(Some(crate::junk_panel::JunkGroup::Safe))[0].selected,
+            1
+        );
+        assert_eq!(
+            app.junk
+                .lane_rows(Some(crate::junk_panel::JunkGroup::Review))[0]
+                .selected,
+            0
+        );
+        assert_eq!(app.junk.lane_rows(None)[0].count, 1);
+        let ctx = egui::Context::default();
+        step_ui(&ctx, &mut app, 1440., 900.);
+        let draw = |app: &mut SpaceApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.ui(ctx),
+            )
+        };
+        let frame = draw(&mut app, vec![]);
+        for label in [
+            "WITHOUT RISK",
+            "WORTH A LOOK",
+            "ONLY SHOWN",
+            "Review in Rules",
+        ] {
+            label_center(&frame, label, screen);
+        }
+        let docker = label_center(&frame, &junk_panel_title("devops-infra"), screen);
+        draw(&mut app, click_at(docker));
+        assert_eq!(
+            app.junk.expanded_cat,
+            Some((
+                crate::junk_panel::JunkGroup::Review,
+                "devops-infra".to_string()
+            ))
+        );
+        app.junk
+            .set_category_selected(crate::junk_panel::JunkGroup::Safe, "caches", false);
+        assert_eq!(
+            app.junk.lane_rows(Some(crate::junk_panel::JunkGroup::Safe))[0].selected,
+            0
+        );
+    }
+}
+
+fn junk_panel_title(category: &str) -> String {
+    crate::junk_panel::cat_title(category)
 }

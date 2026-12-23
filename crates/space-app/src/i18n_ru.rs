@@ -1179,4 +1179,10 @@ static RU: &[(&str, &str)] = &[
     ("{} worth a look", "{} стоит посмотреть"),
     ("Review in Quick clean", "Проверить в быстрой очистке"),
     ("Quick clean lists each item with its rule before anything is moved", "Быстрая очистка покажет каждый элемент и его правило, прежде чем что-либо переместить"),
+    // --- quick clean lanes
+    ("ONLY SHOWN", "ТОЛЬКО ПОКАЗЫВАЕМ"),
+    ("Selected right away", "Отмечено сразу"),
+    ("You decide", "Решите сами"),
+    ("Your data, never removed", "Ваши данные — не удаляются"),
+    ("Show the items below", "Показать элементы ниже"),
 ];
