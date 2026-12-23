@@ -1,35 +1,39 @@
-//! The rules one scan needs, without loading the full catalog.
+//! What the app needs from the rules, without loading the full catalog.
 //!
-//! A default scan runs a couple of thousand rules out of roughly a million. Two small
-//! files keep it from decoding the rest:
+//! A default scan runs a couple of thousand rules out of more than a million, and the
+//! Rules window shows the third that applies to this platform. Three files keep them
+//! from decoding the rest:
 //!
 //! * the **scan set** holds the rules selected for one set of preferences;
 //! * the **scan index** holds every default-on rule plus a summary of each source file.
 //!   With it, changed preferences select a new scan set after parsing only the files
 //!   that can hold newly enabled rules. The app bundle ships one, so the first scan
-//!   after an install or update does not parse the catalog either.
+//!   after an install or update does not parse the catalog either;
+//! * the **host catalog** holds every rule for this platform, compressed per source file
+//!   so that it decodes in parallel. It ships next to the index.
 //!
-//! Both are keyed by the content of the sources and by the code that reads them. A file
+//! All are keyed by the content of the sources and by the code that reads them. A file
 //! that does not match is ignored and built again from the sources.
 
 use crate::manager::{RuleManager, RulePrefs};
 use crate::rules::{
-    catalog_cache_path, host_platform_name, parse_rule_file, source_fingerprint,
-    source_fingerprint_uncached, write_atomic, Rule, RulePack, SourceFingerprint,
+    catalog_cache_path, host_platform_name, parse_rule_file, prune_stale_catalog_caches,
+    source_fingerprint, source_fingerprint_uncached, write_atomic, BorrowedRule, Rule, RulePack,
+    SourceFingerprint,
 };
-use anyhow::{bail, Result};
+use crate::tags::TagInterner;
+use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 /// Index shipped in the root of a bundled rules directory. Not YAML, so the rule and
 /// protection loaders skip it.
 const BUNDLED_INDEX: &str = "_scan-index.bin";
-
-type Target = Option<(PathBuf, blake3::Hash)>;
+const BUNDLED_CATALOG: &str = "_host-catalog.bin";
 
 #[derive(Serialize, Deserialize)]
 struct ScanIndex {
@@ -46,6 +50,55 @@ struct FileSummary {
     tags: BTreeSet<String>,
     /// Truncated hashes: a collision only means one more file is parsed.
     ids: Vec<u32>,
+}
+
+/// One zstd frame per source file: its rules for this platform, in file order.
+#[derive(Serialize)]
+struct HostCatalog {
+    files: Vec<Vec<u8>>,
+}
+
+/// The same bytes without copying the frames.
+#[derive(Deserialize)]
+struct BorrowedHostCatalog<'a> {
+    #[serde(borrow)]
+    files: Vec<&'a [u8]>,
+}
+
+/// Fast to build and within a few percent of the best size: the files are repetitive.
+const COMPRESSION_LEVEL: i32 = 3;
+
+fn compress_rules(rules: &[Rule]) -> Result<Vec<u8>> {
+    let bytes = bincode::serialize(rules)?;
+    Ok(zstd::bulk::Compressor::new(COMPRESSION_LEVEL)?.compress(&bytes)?)
+}
+
+impl BorrowedHostCatalog<'_> {
+    /// `None` if any part is damaged.
+    fn into_pack(self) -> Option<RulePack> {
+        let files: Vec<Option<Vec<Rule>>> = self
+            .files
+            .into_par_iter()
+            .map(|frame| {
+                let bytes = zstd::stream::decode_all(frame).ok()?;
+                let rules: Vec<BorrowedRule> = bincode::deserialize(&bytes).ok()?;
+                let mut interner = TagInterner::default();
+                Some(
+                    rules
+                        .into_iter()
+                        .map(|r| r.into_rule(&mut interner))
+                        .collect(),
+                )
+            })
+            .collect();
+        let mut rules = Vec::new();
+        for file in files {
+            rules.extend(file?);
+        }
+        rules.par_sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        let sources = Vec::new();
+        Some(RulePack { rules, sources })
+    }
 }
 
 fn id_hash(id: &str) -> u32 {
@@ -80,27 +133,27 @@ impl FileSummary {
 }
 
 impl ScanIndex {
-    /// Parse every source, keeping only what a scan can use. Rejects the same catalogs
+    /// Parse every source into the index and the host catalog. Rejects the same catalogs
     /// as [`RulePack::load_many`], without holding all rules in memory.
-    fn build(fingerprint: &SourceFingerprint) -> Result<Self> {
-        type Parsed = (FileSummary, Vec<Rule>, Vec<String>);
+    fn build(fingerprint: &SourceFingerprint) -> Result<(Self, HostCatalog)> {
+        type Parsed = (FileSummary, Vec<Rule>, Vec<String>, Vec<u8>);
         let parsed: Vec<Result<Parsed>> = fingerprint
             .par_iter()
             .map(|entry| {
                 let mut summary = FileSummary::default();
-                let (mut kept, mut ids) = (Vec::new(), Vec::new());
-                for rule in parse_rule_file(&entry.path)? {
-                    ids.push(rule.id.clone());
-                    if !rule.platform.matches_host() {
-                        continue;
-                    }
+                let mut rules = parse_rule_file(&entry.path)?;
+                let ids = rules.iter().map(|rule| rule.id.clone()).collect();
+                rules.retain(|rule| rule.platform.matches_host());
+                let frame = compress_rules(&rules)?;
+                let mut kept = Vec::new();
+                for rule in rules {
                     if rule.default_enabled {
                         kept.push(rule);
                     } else {
                         summary.add(&rule);
                     }
                 }
-                Ok((summary, kept, ids))
+                Ok((summary, kept, ids, frame))
             })
             .collect();
 
@@ -109,8 +162,10 @@ impl ScanIndex {
             files: Vec::with_capacity(fingerprint.len()),
             rules: Vec::new(),
         };
+        let mut files = Vec::with_capacity(fingerprint.len());
         for (entry, parsed) in fingerprint.iter().zip(parsed) {
-            let (summary, kept, ids) = parsed?;
+            let (summary, kept, ids, frame) = parsed?;
+            files.push(frame);
             for id in ids {
                 if let Some(id) = seen.replace(id) {
                     bail!("{}: duplicate rule id '{id}'", entry.path.display());
@@ -123,11 +178,11 @@ impl ScanIndex {
             bail!("no rules loaded from {} files", fingerprint.len());
         }
         index.rules.sort_unstable_by(|a, b| a.id.cmp(&b.id));
-        Ok(index)
+        Ok((index, HostCatalog { files }))
     }
 
-    /// The rules `prefs` selects, or `None` when they reach so many files that loading
-    /// the catalog, which has its own cache, is the better choice.
+    /// The rules `prefs` selects, or `None` when they reach so many files that decoding
+    /// the host catalog is the better choice.
     fn select(
         &self,
         fingerprint: &SourceFingerprint,
@@ -180,27 +235,23 @@ fn select_from(pack: Arc<RulePack>, prefs: &RulePrefs) -> Vec<Rule> {
     manager.scan_rules(&[]).into_iter().cloned().collect()
 }
 
-/// Key of the scan set for `prefs`. Covers the catalog key (sources, parser, tags), the
-/// selection code, the host platform and the preferences that decide the selection.
-fn scan_set_target(fingerprint: &SourceFingerprint, prefs: &RulePrefs) -> Target {
-    let (catalog, key) = catalog_cache_path(fingerprint)?;
+/// Key of the scan set for `prefs`: the sources, the selection code and the preferences
+/// that decide the selection.
+fn scan_set_key(sources: &blake3::Hash, prefs: &RulePrefs) -> Option<blake3::Hash> {
     // Age overrides are applied while scanning and never change the selection.
     let selection = RulePrefs {
         min_age: BTreeMap::new(),
         ..prefs.clone()
     };
     let mut hash = blake3::Hasher::new();
-    hash.update(b"scan-set-v2");
-    hash.update(key.as_bytes());
+    hash.update(b"scan-set-v3");
+    hash.update(sources.as_bytes());
     hash.update(include_bytes!("manager.rs"));
-    hash.update(include_bytes!("scan_set.rs"));
-    hash.update(host_platform_name().as_bytes());
     hash.update(&bincode::serialize(&selection).ok()?);
-    // Not `.bin`: pruning superseded catalogs must leave this file alone.
-    Some((catalog.with_extension("scanset"), hash.finalize()))
+    Some(hash.finalize())
 }
 
-/// Key of the scan index. Paths are relative to their rules directory, so an index built
+/// Key of the scan index and the host catalog. Paths are relative to their rules directory, so an index built
 /// while packaging stays valid wherever the app is installed.
 fn index_key(dirs: &[PathBuf], fingerprint: &SourceFingerprint) -> blake3::Hash {
     let roots: Vec<PathBuf> = dirs
@@ -208,7 +259,7 @@ fn index_key(dirs: &[PathBuf], fingerprint: &SourceFingerprint) -> blake3::Hash 
         .map(|dir| dir.canonicalize().unwrap_or_else(|_| dir.clone()))
         .collect();
     let mut hash = blake3::Hasher::new();
-    hash.update(b"scan-index-v1");
+    hash.update(b"scan-index-v2");
     for code in [
         &include_bytes!("rules.rs")[..],
         include_bytes!("tags.rs"),
@@ -230,8 +281,11 @@ fn index_key(dirs: &[PathBuf], fingerprint: &SourceFingerprint) -> blake3::Hash 
 
 /// `key | checksum | payload`; anything that does not match reads as absent.
 fn read_keyed<T: DeserializeOwned>(path: &Path, key: &blake3::Hash) -> Option<T> {
+    decode_keyed(&fs::read(path).ok()?, key)
+}
+
+fn decode_keyed<'a, T: Deserialize<'a>>(bytes: &'a [u8], key: &blake3::Hash) -> Option<T> {
     use bincode::Options;
-    let bytes = fs::read(path).ok()?;
     let (stored_key, bytes) = bytes.split_at_checked(32)?;
     let (checksum, payload) = bytes.split_at_checked(32)?;
     if stored_key != key.as_bytes() || blake3::hash(payload).as_bytes() != checksum {
@@ -270,81 +324,177 @@ fn write_cached<T: Serialize + ?Sized>(path: &Path, key: &blake3::Hash, value: &
     Ok(())
 }
 
-/// Store the scan index inside `rules_dir`, for packaging. Run it on the final copy of
+/// Store the scan index and host catalog inside `rules_dir`, for packaging. Run it on the final copy of
 /// the rules and before signing. Fails if the catalog does not load.
-pub fn write_bundled_scan_index(rules_dir: &Path) -> Result<PathBuf> {
+pub fn write_bundled_catalog(rules_dir: &Path) -> Result<()> {
     let dirs = [rules_dir.to_path_buf()];
     // Copies can keep the timestamps of other content, so read every file.
     let fingerprint = source_fingerprint_uncached(&dirs)?;
-    let index = ScanIndex::build(&fingerprint)?;
-    let path = rules_dir.join(BUNDLED_INDEX);
-    write_keyed(&path, &index_key(&dirs, &fingerprint), &index)?;
-    Ok(path)
+    let (index, catalog) = ScanIndex::build(&fingerprint)?;
+    let key = index_key(&dirs, &fingerprint);
+    write_keyed(&rules_dir.join(BUNDLED_INDEX), &key, &index)?;
+    write_keyed(&rules_dir.join(BUNDLED_CATALOG), &key, &catalog)
 }
 
 /// The rules [`RuleManager::scan_rules`] selects for `prefs`, in the same order, without
-/// loading the full catalog unless `prefs` reach most of it.
+/// loading the full catalog.
 pub fn load_scan_set(dirs: &[PathBuf], prefs: &RulePrefs) -> Result<Vec<Rule>> {
-    let fingerprint = source_fingerprint(dirs)?;
-    let set = scan_set_target(&fingerprint, prefs);
-    let index = catalog_cache_path(&fingerprint).map(|(path, _)| path.with_extension("scanindex"));
-    load_scan_set_at(dirs, prefs, &fingerprint, set, index)
+    Sources::new(dirs, cache_base)?.scan_set(prefs)
 }
 
-fn load_scan_set_at(
-    dirs: &[PathBuf],
-    prefs: &RulePrefs,
-    fingerprint: &SourceFingerprint,
-    set: Target,
-    index_path: Option<PathBuf>,
-) -> Result<Vec<Rule>> {
-    if let Some(rules) = set.as_ref().and_then(|(path, key)| read_keyed(path, key)) {
-        return Ok(rules);
+/// Every rule for this platform, sorted by id. Repeated calls share one pack while it is
+/// in use and the sources have not changed.
+pub(crate) fn load_host_catalog(dirs: &[PathBuf]) -> Result<Arc<RulePack>> {
+    Sources::new(dirs, cache_base)?.host_catalog()
+}
+
+fn cache_base(fingerprint: &SourceFingerprint) -> Option<PathBuf> {
+    catalog_cache_path(fingerprint).map(|(path, _)| path)
+}
+
+/// Weak, so that closing its last user frees the pack.
+static HOST_PACK: Mutex<Option<(blake3::Hash, Weak<RulePack>)>> = Mutex::new(None);
+
+/// Held while parsing the sources, so a scan and the Rules window do it once.
+static BUILD: Mutex<()> = Mutex::new(());
+
+/// The rule files as they are now, and where their derived files are cached.
+struct Sources<'a> {
+    dirs: &'a [PathBuf],
+    fingerprint: SourceFingerprint,
+    key: blake3::Hash,
+    /// Cache file name without its extension; `None` without a cache directory.
+    cache: Option<PathBuf>,
+}
+
+impl<'a> Sources<'a> {
+    fn new(
+        dirs: &'a [PathBuf],
+        cache: impl Fn(&SourceFingerprint) -> Option<PathBuf>,
+    ) -> Result<Self> {
+        let fingerprint = source_fingerprint(dirs)?;
+        Ok(Self {
+            dirs,
+            key: index_key(dirs, &fingerprint),
+            cache: cache(&fingerprint),
+            fingerprint,
+        })
     }
-    let mut built = None;
-    let rules = if let Some(pack) = RulePack::shared_if_loaded(fingerprint) {
-        select_from(pack, prefs)
-    } else if prefs.enable_all_by_default {
-        // Every file is needed, so an index would only add a second parse.
-        select_from(RulePack::load_many_shared(dirs)?, prefs)
-    } else {
-        let key = index_key(dirs, fingerprint);
-        let stored = dirs
-            .iter()
-            .map(|dir| dir.join(BUNDLED_INDEX))
-            .chain(index_path.clone())
-            .find_map(|path| read_keyed::<ScanIndex>(&path, &key))
-            .filter(|index| index.files.len() == fingerprint.len());
-        let fresh = stored.is_none();
-        let index = match stored {
-            Some(index) => index,
-            None => ScanIndex::build(fingerprint)?,
-        };
-        let rules = match index.select(fingerprint, prefs)? {
-            Some(rules) => rules,
-            None => select_from(RulePack::load_many_shared(dirs)?, prefs),
-        };
-        if fresh {
-            built = index_path.map(|path| (path, key, index));
+
+    /// Files edited since [`Self::new`] would be saved under the wrong key.
+    fn unchanged(&self) -> bool {
+        source_fingerprint(self.dirs).is_ok_and(|now| now == self.fingerprint)
+    }
+
+    fn cached(&self, extension: &str) -> Option<PathBuf> {
+        Some(self.cache.as_ref()?.with_extension(extension))
+    }
+
+    fn candidates(&self, bundled: &str, extension: &str) -> impl Iterator<Item = PathBuf> {
+        let bundled: Vec<_> = self.dirs.iter().map(|dir| dir.join(bundled)).collect();
+        bundled.into_iter().chain(self.cached(extension))
+    }
+
+    fn read_index(&self) -> Option<ScanIndex> {
+        self.candidates(BUNDLED_INDEX, "scanindex")
+            .find_map(|path| read_keyed::<ScanIndex>(&path, &self.key))
+            .filter(|index| index.files.len() == self.fingerprint.len())
+    }
+
+    fn read_catalog(&self) -> Option<RulePack> {
+        self.candidates(BUNDLED_CATALOG, "hostcatalog")
+            .find_map(|path| {
+                let bytes = fs::read(path).ok()?;
+                decode_keyed::<BorrowedHostCatalog>(&bytes, &self.key)?.into_pack()
+            })
+    }
+
+    /// Parse the sources and cache what they produce.
+    fn build(&self) -> Result<(ScanIndex, HostCatalog)> {
+        let (index, catalog) = ScanIndex::build(&self.fingerprint)?;
+        if self.unchanged() {
+            if let Some(path) = self.cached("scanindex") {
+                let _ = write_cached(&path, &self.key, &index);
+            }
+            if let Some(path) = self.cached("hostcatalog") {
+                let _ = write_cached(&path, &self.key, &catalog);
+            }
         }
-        rules
-    };
-    // Sources edited meanwhile would be saved under the wrong key.
-    if source_fingerprint(dirs)? == *fingerprint {
-        if let Some((path, key, index)) = built {
-            let _ = write_cached(&path, &key, &index);
+        Ok((index, catalog))
+    }
+
+    fn index(&self) -> Result<ScanIndex> {
+        if let Some(index) = self.read_index() {
+            return Ok(index);
         }
-        if let Some((path, key)) = set {
+        let _build = BUILD.lock().unwrap_or_else(|p| p.into_inner());
+        match self.read_index() {
+            Some(index) => Ok(index),
+            None => Ok(self.build()?.0),
+        }
+    }
+
+    fn loaded_catalog(&self) -> Option<Arc<RulePack>> {
+        let slot = HOST_PACK.lock().unwrap_or_else(|p| p.into_inner());
+        let (key, pack) = slot.as_ref()?;
+        (*key == self.key).then(|| pack.upgrade()).flatten()
+    }
+
+    fn host_catalog(&self) -> Result<Arc<RulePack>> {
+        if let Some(pack) = self.loaded_catalog() {
+            return Ok(pack);
+        }
+        let _build = BUILD.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(pack) = self.loaded_catalog() {
+            return Ok(pack);
+        }
+        let pack = match self.read_catalog() {
+            Some(pack) => pack,
+            None => {
+                let (_, catalog) = self.build()?;
+                let files = catalog.files.iter().map(Vec::as_slice).collect();
+                BorrowedHostCatalog { files }
+                    .into_pack()
+                    .context("decode the catalog that was just built")?
+            }
+        };
+        let pack = Arc::new(pack);
+        let _ = pack.index();
+        if self.unchanged() {
+            *HOST_PACK.lock().unwrap_or_else(|p| p.into_inner()) =
+                Some((self.key, Arc::downgrade(&pack)));
+        }
+        Ok(pack)
+    }
+
+    fn scan_set(&self, prefs: &RulePrefs) -> Result<Vec<Rule>> {
+        let key = scan_set_key(&self.key, prefs);
+        let path = self.cached("scanset");
+        if let Some(rules) = path.as_ref().and_then(|path| read_keyed(path, &key?)) {
+            return Ok(rules);
+        }
+        let rules = if let Some(pack) = self.loaded_catalog() {
+            select_from(pack, prefs)
+        } else if prefs.enable_all_by_default {
+            select_from(self.host_catalog()?, prefs)
+        } else {
+            match self.index()?.select(&self.fingerprint, prefs)? {
+                Some(rules) => rules,
+                None => select_from(self.host_catalog()?, prefs),
+            }
+        };
+        if let Some((path, key)) = path.zip(key).filter(|_| self.unchanged()) {
+            let new_sources = !path.exists();
             let _ = write_cached(&path, &key, &rules);
+            prune_stale_catalog_caches(&path.with_extension("bin"), &self.fingerprint, new_sources);
         }
+        Ok(rules)
     }
-    Ok(rules)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rules::tests::SHARED_PACK_TESTS;
 
     fn json(rules: &[Rule]) -> serde_json::Value {
         serde_json::to_value(rules).unwrap()
@@ -390,7 +540,6 @@ mod tests {
 
     #[test]
     fn scan_set_matches_the_catalog_and_follows_every_input() {
-        let _shared = SHARED_PACK_TESTS.lock().unwrap_or_else(|p| p.into_inner());
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("rules");
         write_rules(&root, "First");
@@ -402,12 +551,10 @@ mod tests {
         fs::write(&stale, "old").unwrap();
         fs::write(&catalog, "kept").unwrap();
         let load = |prefs: &RulePrefs| {
-            let fingerprint = source_fingerprint(&dirs).unwrap();
-            let key = scan_set_target(&fingerprint, prefs).unwrap().1;
+            let sources = Sources::new(&dirs, |_| Some(temp.path().join("x"))).unwrap();
+            let key = scan_set_key(&sources.key, prefs).unwrap();
             let hit = read_keyed::<Vec<Rule>>(&cache, &key).is_some();
-            let set = Some((cache.clone(), key));
-            let rules =
-                load_scan_set_at(&dirs, prefs, &fingerprint, set, Some(index.clone())).unwrap();
+            let rules = sources.scan_set(prefs).unwrap();
             assert_eq!(json(&rules), json(&catalog_selection(&dirs, prefs)));
             (hit, rules)
         };
@@ -466,7 +613,7 @@ mod tests {
         write_rules(&root, "First");
         let dirs = [root];
         let fingerprint = source_fingerprint_uncached(&dirs).unwrap();
-        let index = ScanIndex::build(&fingerprint).unwrap();
+        let index = ScanIndex::build(&fingerprint).unwrap().0;
         type Change = fn(&mut RulePrefs);
         let cases: [(Change, &[&str]); 7] = [
             (|_| {}, &["on"]),
@@ -527,7 +674,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let built = temp.path().join("dist/rules");
         write_rules(&built, "First");
-        write_bundled_scan_index(&built).unwrap();
+        write_bundled_catalog(&built).unwrap();
         let installed = temp.path().join("Applications/rules");
         fs::create_dir_all(installed.parent().unwrap()).unwrap();
         fs::rename(&built, &installed).unwrap();
@@ -546,13 +693,108 @@ mod tests {
         assert!(read().is_none(), "renamed files must not use the old index");
     }
 
+    #[test]
+    fn scans_drop_outdated_full_catalogs_but_keep_other_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("rules");
+        write_rules(&root, "First");
+        let dirs = [root];
+        let (own, other) = (temp.path().join("x.bin"), temp.path().join("cli.bin"));
+        let scan = |prefs: &RulePrefs| {
+            let sources = Sources::new(&dirs, |_| Some(temp.path().join("x"))).unwrap();
+            sources.scan_set(prefs).unwrap();
+            catalog_cache_path(&sources.fingerprint).unwrap().1
+        };
+        let big = vec![0; 2 << 20];
+        fs::write(&other, &big).unwrap();
+        let mut prefs = RulePrefs::default();
+        let key = scan(&prefs);
+        assert!(!other.exists(), "a new list of files replaces older caches");
+
+        fs::write(&other, &big).unwrap();
+        fs::write(&own, &big).unwrap();
+        prefs.tags_off.insert("cookies".into());
+        scan(&prefs);
+        assert!(!own.exists(), "outdated for these sources");
+        assert!(other.exists(), "belongs to another rules directory");
+
+        fs::write(&own, [key.as_bytes(), &big[..]].concat()).unwrap();
+        prefs.tags_off.clear();
+        scan(&prefs);
+        assert!(own.exists(), "still valid for the CLI");
+    }
+
+    fn host_rules(pack: &RulePack) -> Vec<&Rule> {
+        let host = |rule: &&Rule| rule.platform.matches_host();
+        pack.rules.iter().filter(host).collect()
+    }
+
+    /// Hash instead of JSON: the real catalog has half a million rules per platform.
+    fn digest(rules: &[&Rule]) -> blake3::Hash {
+        let mut hasher = blake3::Hasher::new();
+        bincode::serialize_into(&mut hasher, rules).unwrap();
+        hasher.finalize()
+    }
+
+    #[test]
+    fn host_catalog_is_shared_cached_and_rebuilt_when_damaged() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("rules");
+        write_rules(&root, "First");
+        let other = if cfg!(windows) { "linux" } else { "windows" };
+        fs::write(
+            root.join("other.yaml"),
+            format!("rules:\n- {{id: other, description: d, name: n, platform: {other}, paths: [/x]}}\n"),
+        )
+        .unwrap();
+        let dirs = [root.clone()];
+        let sources = || Sources::new(&dirs, |_| Some(temp.path().join("x"))).unwrap();
+        let expected = || {
+            let pack = RulePack::load_many(&dirs).unwrap();
+            digest(&host_rules(&pack))
+        };
+        let all = |pack: &RulePack| digest(&pack.rules.iter().collect::<Vec<_>>());
+
+        let first = sources().host_catalog().unwrap();
+        assert_eq!(first.rules.len(), 5, "the other platform is left out");
+        assert_eq!(all(&first), expected());
+        assert!(Arc::ptr_eq(&first, &sources().host_catalog().unwrap()));
+        drop(first);
+        assert!(
+            sources().loaded_catalog().is_none(),
+            "unused packs are freed"
+        );
+        assert_eq!(all(&sources().read_catalog().unwrap()), expected());
+
+        let file = temp.path().join("x.hostcatalog");
+        let mut bytes = fs::read(&file).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        fs::write(&file, bytes).unwrap();
+        assert!(sources().read_catalog().is_none());
+        assert_eq!(all(&sources().host_catalog().unwrap()), expected());
+        assert!(sources().read_catalog().is_some());
+
+        write_rules(&root, "Second");
+        assert_eq!(all(&sources().host_catalog().unwrap()), expected());
+
+        write_bundled_catalog(&root).unwrap();
+        fs::remove_file(&file).unwrap();
+        assert_eq!(all(&sources().read_catalog().unwrap()), expected());
+    }
+
     /// The real catalog, with the preferences the app always applies.
     #[test]
     fn index_selection_equals_the_real_catalog() {
         let dirs = crate::default_rules_dirs();
         let fingerprint = source_fingerprint(&dirs).unwrap();
-        let index = ScanIndex::build(&fingerprint).unwrap();
+        let (index, catalog) = ScanIndex::build(&fingerprint).unwrap();
+        let files = catalog.files.iter().map(Vec::as_slice).collect();
+        let host = BorrowedHostCatalog { files }.into_pack().unwrap();
         let pack = Arc::new(RulePack::load_many(&dirs).unwrap());
+        assert_eq!(
+            digest(&host.rules.iter().collect::<Vec<_>>()),
+            digest(&host_rules(&pack))
+        );
         let off = |rule: &&Rule| !rule.default_enabled && rule.platform.matches_host();
         let first = pack.rules.iter().find(off).unwrap().id.clone();
         let last = pack.rules.iter().rev().find(off).unwrap().id.clone();

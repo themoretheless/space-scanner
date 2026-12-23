@@ -947,9 +947,30 @@ that does not match is ignored and built from the sources, in the user cache.
 | No bundled index (`cargo run`), empty cache | 10.8 s, 4.4 GB | 7.8 s, 225 MB |
 | Preferences changed, index present | 2.8 s, 4.4 GB | 0.04–0.3 s, 20–59 MB |
 
-Preferences that reach more than half of the files, such as turning everything on, still
-load the catalog. So does the Rules window. A first scan no longer builds the catalog cache
-for it, so its first opening parses the catalog itself.
+Preferences that reach more than half of the files, such as turning everything on, use the
+host catalog below.
+
+### Rules window: host catalog
+
+The window shows only rules for the current platform, 519,852 of 1,539,637 on Linux, but
+loaded all of them, and then resolved every rule path one by one to see which folders exist.
+It now reads a host catalog: the platform's rules, one zstd frame per source file, decoded in
+parallel (16.5 MB, bundled next to the scan index, or built with it). Equal tag lists share
+one allocation. The folder check runs in parallel and settles missing paths with one `lstat`.
+
+| Rules window, before it can show anything | Before | After |
+|---|---:|---:|
+| App bundle, empty cache | 16.3 s, 4.4 GB | 1.4 s, 0.48 GB |
+| Later app launches | 8.6 s, 4.4 GB | 0.95 s, 0.48 GB |
+| No bundled files (`cargo run`), empty cache | 16.3 s, 4.4 GB | 8.8 s, 0.86 GB |
+
+Of that, the folder check went from 5.7 s to 0.5-0.9 s and found the same 273 rules. The
+scan and the window share one parse of the sources, whichever comes first. The CLI and MCP
+server still load the full catalog.
+
+```bash
+cargo run -p space-clean --release --example rules_window_profile
+```
 
 ```bash
 cargo build -p space-clean --release --example phase_profile

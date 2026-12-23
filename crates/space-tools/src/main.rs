@@ -942,7 +942,7 @@ fn assemble_bundle(
         }
     }
     // Must follow the copy and precede signing: it describes the bundled rules.
-    space_clean::write_bundled_scan_index(&app.join("Contents/rules"))?;
+    space_clean::write_bundled_catalog(&app.join("Contents/rules"))?;
     if let Some(icon) = icon {
         fs::copy(icon, app.join("Contents/Resources/AppIcon.icns"))?;
     }
@@ -1246,6 +1246,7 @@ mod tests {
         assert!(app.join("Contents/MacOS/SpaceScanner").is_file());
         assert!(app.join("Contents/rules/curated/sample.yaml").is_file());
         assert!(app.join("Contents/rules/_scan-index.bin").is_file());
+        assert!(app.join("Contents/rules/_host-catalog.bin").is_file());
         let plist = fs::read_to_string(app.join("Contents/Info.plist")).unwrap();
         assert!(plist.contains("com.themoretheless.space-scanner"));
         assert!(plist.contains(env!("CARGO_PKG_VERSION")));

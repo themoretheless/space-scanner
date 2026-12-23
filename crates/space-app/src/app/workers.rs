@@ -818,7 +818,7 @@ impl SpaceApp {
         let flags = self.settings.flags.clone();
         let tx = self.bg_tx.clone();
         if let Err(error) = spawn_bg("space-rule-load", move || {
-            let result = space_clean::RuleManager::load_default()
+            let result = space_clean::RuleManager::load_for_host()
                 .map(|mut mgr| {
                     flags.apply_to_rule_prefs(&mut mgr.prefs);
                     let present = space_clean::rules_present_on_disk(

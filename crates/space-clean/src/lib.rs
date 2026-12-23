@@ -37,7 +37,7 @@ pub use scan::{
     rules_present_on_disk, scan, scan_rules, scan_rules_with_progress, Finding, JunkScanProgress,
     ScanOptions, ScanReport,
 };
-pub use scan_set::{load_scan_set, write_bundled_scan_index};
+pub use scan_set::{load_scan_set, write_bundled_catalog};
 pub use tags::{effective_tags, enrich_rule_tags, explicit_tags, infer_tags, normalize_tag};
 
 use std::path::{Path, PathBuf};
