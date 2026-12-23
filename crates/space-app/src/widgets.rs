@@ -231,12 +231,13 @@ pub fn count_noun(n: usize, noun: &str) -> String {
     crate::i18n::count(n, noun)
 }
 
-/// A full-width row: path on the left (shortened with an ellipsis, full path on hover),
+/// A full-width row: path on the left (shortened with an ellipsis, `full_path` on hover),
 /// size on the right. `reserve_right` leaves room for a trailing control.
 /// Returns the row rect.
 pub fn path_size_row(
     ui: &mut Ui,
     path: &str,
+    full_path: &str,
     size_text: &str,
     height: f32,
     reserve_right: f32,
@@ -247,7 +248,7 @@ pub fn path_size_row(
         egui::WidgetInfo::labeled(
             egui::WidgetType::Label,
             true,
-            format!("{path} · {size_text}"),
+            format!("{full_path} · {size_text}"),
         )
     });
     let painter = ui.painter();
@@ -273,10 +274,10 @@ pub fn path_size_row(
     painter.galley(egui::pos2(size_x, y - size.size().y * 0.5), size, MUTED());
     ui.interact(
         egui::Rect::from_min_max(rect.min, egui::pos2(size_x, rect.max.y)),
-        ui.id().with(("path_row", path)),
+        ui.id().with(("path_row", full_path)),
         Sense::hover(),
     )
-    .on_hover_text(path);
+    .on_hover_text(full_path);
     rect
 }
 

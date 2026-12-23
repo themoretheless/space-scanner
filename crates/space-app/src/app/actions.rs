@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -737,14 +738,14 @@ impl SpaceApp {
         })
     }
 
-    pub(crate) fn remove_from_basket(&mut self, path: &std::path::Path) {
-        let slice = [path.to_path_buf()];
-        self.junk.exclude_paths(&slice);
-        self.downloads.exclude_paths(&slice);
+    fn remove_from_basket(&mut self, paths: &[PathBuf]) {
+        self.junk.exclude_paths(paths);
+        self.downloads.exclude_paths(paths);
         if let Some(tree) = &self.tree {
+            let removed: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+            let inside = |path: &Path| path.ancestors().any(|dir| removed.contains(dir));
             self.review.retain(|&id| {
-                !tree.fs_path(id).starts_with(path)
-                    && !std::path::Path::new(&tree.path_string(id)).starts_with(path)
+                !inside(&tree.fs_path(id)) && !inside(Path::new(&tree.path_string(id)))
             });
         }
     }
@@ -831,6 +832,7 @@ impl SpaceApp {
             return;
         }
         self.delete_source.by_path = by_path;
+        self.delete_source.regroup();
         if by_path {
             self.delete_source.items.sort_by(|a, b| a.path.cmp(&b.path));
         } else {
@@ -844,10 +846,14 @@ impl SpaceApp {
         &self.delete_source.items
     }
 
-    pub(crate) fn remove_from_active_delete(&mut self, path: &std::path::Path) {
-        self.delete_source.items.retain(|item| item.path != path);
+    pub(crate) fn remove_from_active_delete(&mut self, paths: &[PathBuf]) {
+        let removed: HashSet<&PathBuf> = paths.iter().collect();
+        self.delete_source
+            .items
+            .retain(|item| !removed.contains(&item.path));
+        self.delete_source.regroup();
         if !self.is_direct_delete() {
-            self.remove_from_basket(path);
+            self.remove_from_basket(paths);
         }
     }
 
@@ -962,6 +968,8 @@ impl SpaceApp {
             origin: super::BasketOrigin::QuickClean {
                 root: finding.root.clone(),
                 min_age_days: finding.min_age_days,
+                category: finding.category.clone(),
+                caution: !crate::junk_panel::is_safe_finding(finding),
             },
         }
     }

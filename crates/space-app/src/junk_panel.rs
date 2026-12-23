@@ -333,8 +333,11 @@ impl JunkPanelState {
 
     pub fn exclude_paths(&mut self, paths: &[PathBuf]) {
         let Some(report) = &self.report else { return };
+        // Whole groups are removed at once, so avoid comparing every pair.
+        let excluded: std::collections::HashSet<&Path> =
+            paths.iter().map(PathBuf::as_path).collect();
         for (index, finding) in report.scan.findings.iter().enumerate() {
-            if paths.iter().any(|path| finding.path.starts_with(path)) {
+            if finding.path.ancestors().any(|dir| excluded.contains(dir)) {
                 self.selection.set(index, finding, false);
             }
         }

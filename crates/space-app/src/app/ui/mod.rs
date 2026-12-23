@@ -15,6 +15,7 @@ mod filters;
 mod home;
 mod insights;
 mod panels;
+mod review;
 pub(super) use panels::Pane;
 mod scan;
 mod shell;

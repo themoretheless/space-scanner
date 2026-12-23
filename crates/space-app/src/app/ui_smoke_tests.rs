@@ -821,6 +821,8 @@ fn removal_confirmations_keep_actions_visible_with_large_text_and_long_queues() 
         for (size, font_size) in [
             (egui::vec2(640., 480.), Some(18)),
             (egui::vec2(760., 560.), None),
+            (egui::vec2(760., 560.), Some(18)),
+            (egui::vec2(1280., 800.), Some(18)),
         ] {
             for method in [
                 space_clean::DeleteMethod::Trash,
@@ -838,12 +840,22 @@ fn removal_confirmations_keep_actions_visible_with_large_text_and_long_queues() 
                     space_clean::DeleteMethod::Permanent => app.request_permanent_basket(),
                 }
                 assert!(app.confirm_delete && !app.busy);
+                // One caution group is the tallest case: it starts open and adds a notice.
+                for item in &mut app.delete_source.items {
+                    item.origin = BasketOrigin::QuickClean {
+                        root: None,
+                        min_age_days: 0,
+                        category: "leftovers".into(),
+                        caution: true,
+                    };
+                }
                 let mut item = app.active_delete_items()[0].clone();
                 for index in 2..100 {
                     item.path=PathBuf::from(format!("/tmp/space-smoke-fixture/a very long folder name for the removal confirmation/extra name {index}.zip"));
                     app.delete_source.items.push(item.clone());
                 }
                 let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+                let bytes = i18n::bytes(crate::app::basket_total_bytes(app.active_delete_items()));
                 let mut frame = |events| {
                     ctx.run(
                         egui::RawInput {
@@ -857,14 +869,41 @@ fn removal_confirmations_keep_actions_visible_with_large_text_and_long_queues() 
                 frame(vec![]);
                 frame(vec![]);
                 let out = frame(vec![]);
-                let count = crate::widgets::count_noun(100, "item");
                 let label = match method {
-                    space_clean::DeleteMethod::Trash => crate::tr!("Move {} to Trash", count),
+                    space_clean::DeleteMethod::Trash => crate::tr!("Move to Trash · {}", bytes),
                     space_clean::DeleteMethod::Permanent => {
-                        crate::tr!("Delete {} permanently", count)
+                        crate::tr!("Delete permanently · {}", bytes)
                     }
                 };
+                label_center(&out, "Delete permanently, skipping the Trash", screen);
                 label_center(&out, &label, screen);
+                let title = match method {
+                    space_clean::DeleteMethod::Trash => crate::tr!("Move {} to Trash?", bytes),
+                    space_clean::DeleteMethod::Permanent => {
+                        crate::tr!("Delete {} permanently?", bytes)
+                    }
+                };
+                label_center(&out, &title, screen);
+                let rect = |text: &str| {
+                    out.shapes
+                        .iter()
+                        .find_map(|shape| match &shape.shape {
+                            egui::Shape::Text(t) if t.galley.text() == text => {
+                                Some(t.galley.rect.translate(t.pos.to_vec2()))
+                            }
+                            _ => None,
+                        })
+                        .unwrap()
+                };
+                let boxes = ["Delete permanently, skipping the Trash", "Cancel"]
+                    .map(|text| rect(i18n::t(text)))
+                    .into_iter()
+                    .chain([rect(&label), rect(&title)])
+                    .collect::<Vec<_>>();
+                for (at, a) in boxes.iter().enumerate() {
+                    assert!(screen.shrink(8.).contains_rect(*a), "{a:?} at {size:?}");
+                    assert!(boxes[at + 1..].iter().all(|b| !a.intersects(*b)));
+                }
                 let pos = label_center(&out, "Cancel", screen);
                 frame(vec![egui::Event::PointerMoved(pos)]);
                 frame(click_at(pos));
@@ -1005,7 +1044,9 @@ fn same_path_in_folders_and_quick_clean_retains_age_check_and_counts_once() {
             app.active_delete_items()[0].origin,
             BasketOrigin::QuickClean {
                 root: Some(root),
-                min_age_days: 7
+                min_age_days: 7,
+                category: "cache".into(),
+                caution: false,
             }
         );
         app.junk.exclude_paths(std::slice::from_ref(&path));
@@ -1022,13 +1063,7 @@ fn same_path_in_folders_and_quick_clean_retains_age_check_and_counts_once() {
             },
             |ctx| app.ui(ctx),
         );
-        let summary = crate::tr!(
-            "{}: {} · {}",
-            i18n::t("From Quick clean"),
-            1,
-            i18n::bytes(8192)
-        );
-        label_center(&out, &summary, screen);
+        label_center(&out, i18n::t("Caches"), screen);
         assert!(app.confirm_delete && !app.busy);
         app.apply_basket();
         let start = Instant::now();
@@ -1057,15 +1092,192 @@ fn deletion_review_freezes_the_queue_and_allows_only_explicit_removals() {
     assert_ne!(app.basket_items()[0].path, reviewed);
     assert_eq!(app.active_delete_items().len(), 1);
     assert_eq!(app.active_delete_items()[0].path, reviewed);
-    app.remove_from_active_delete(&reviewed);
+    app.remove_from_active_delete(std::slice::from_ref(&reviewed));
     assert!(app.active_delete_items().is_empty());
     assert_eq!(app.review, vec![NodeId(1)]);
     app.confirm_delete = false;
     app.request_delete_nodes(&[NodeId(2)], space_clean::DeleteMethod::Trash);
     assert!(app.is_direct_delete());
-    app.remove_from_active_delete(&reviewed);
+    app.remove_from_active_delete(std::slice::from_ref(&reviewed));
     assert!(app.active_delete_items().is_empty());
     assert_eq!(app.review, vec![NodeId(1)]);
+}
+
+fn review_fixture() -> SpaceApp {
+    let mut app = SpaceApp::test_instance(synthetic_tree());
+    app.settings.confirm_trash = true;
+    let finding = |path: &str, category: &str, risk: &str, bytes| space_clean::Finding {
+        rule_id: format!("{category}.case"),
+        category: category.into(),
+        risk: risk.into(),
+        path: path.into(),
+        bytes,
+        is_dir: true,
+        report_only: false,
+        root: None,
+        min_age_days: 0,
+        modified_unix: None,
+    };
+    app.junk.set_report(space_clean::ScanReport {
+        total_bytes: 0,
+        findings: vec![
+            finding("/tmp/review/cache/a", "caches", "low", 9 << 30),
+            finding("/tmp/review/cache/b", "caches", "low", 4 << 30),
+            finding("/tmp/review/old", "leftovers", "medium", 5 << 30),
+        ],
+        rules_matched: 2,
+        rules_scanned: 2,
+        skipped_roots: vec![],
+    });
+    use crate::junk_panel::JunkGroup;
+    app.junk
+        .set_category_selected(JunkGroup::Safe, "caches", true);
+    app.junk
+        .set_category_selected(JunkGroup::Review, "leftovers", true);
+    app
+}
+
+#[test]
+fn removal_review_groups_open_and_leave_the_list_and_the_method_can_change() {
+    let _ui = UI_GLOBALS_LOCK.lock().unwrap_or_else(|g| g.into_inner());
+    let _restore = RestoreUiGlobals {
+        lang: i18n::get(),
+        high_contrast: theme::high_contrast(),
+        skin: theme::skin(),
+    };
+    for lang in [Lang::En, Lang::Ru] {
+        i18n::set(lang);
+        let ctx = egui::Context::default();
+        let mut app = review_fixture();
+        app.request_trash();
+        assert_eq!(app.active_delete_items().len(), 4);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 800.));
+        let frame = |app: &mut SpaceApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.ui(ctx),
+            )
+        };
+        let has = |out: &egui::FullOutput, text: &str| {
+            out.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(t)
+                    if t.galley.text() == text && shape.clip_rect.contains(t.pos))
+            })
+        };
+        for _ in 0..3 {
+            frame(&mut app, vec![]);
+        }
+        let out = frame(&mut app, vec![]);
+        assert!(!has(&out, "a"), "groups start closed");
+        let caches = label_center(&out, "Caches", screen);
+        frame(&mut app, click_at(caches));
+        frame(&mut app, vec![]);
+        let out = frame(&mut app, vec![]);
+        assert!(has(&out, "a") && has(&out, "b"));
+
+        // Switching the method keeps the list and renames the action; nothing starts.
+        let permanent = label_center(&out, "Delete permanently, skipping the Trash", screen);
+        frame(&mut app, click_at(permanent));
+        assert_eq!(app.delete_method, space_clean::DeleteMethod::Permanent);
+        frame(&mut app, vec![]);
+        let out = frame(&mut app, vec![]);
+        let total = i18n::bytes(app.basket_bytes());
+        label_center(&out, &crate::tr!("Delete permanently · {}", total), screen);
+        assert!(has(&out, "a"), "the open group stays open");
+        assert!(app.confirm_delete && !app.busy && app.active_delete_items().len() == 4);
+
+        // Taking a whole group off the list also clears it on the Quick clean screen.
+        let groups = app.delete_source.groups();
+        let paths: Vec<PathBuf> = groups[0]
+            .indices
+            .iter()
+            .map(|&i| app.active_delete_items()[i].path.clone())
+            .collect();
+        assert_eq!(paths.len(), 2);
+        let row = label_center(&out, "Caches", screen).y + 7.0;
+        let close = out
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::LineSegment { points, .. } => Some(points[0]),
+                egui::Shape::Path(path) => path.points.first().copied(),
+                _ => None,
+            })
+            .filter(|p| (p.y - row).abs() < 14.0 && p.x > 900.0 && p.x < 985.0)
+            .max_by(|a, b| a.x.total_cmp(&b.x))
+            .expect("the group has a remove button");
+        frame(&mut app, click_at(close));
+        assert_eq!(app.active_delete_items().len(), 2);
+        assert_eq!(app.junk.selected_count(), 1);
+        assert!(app.confirm_delete && !app.busy);
+    }
+}
+
+#[test]
+fn enter_never_accepts_removal_after_keyboard_work_inside_the_dialog() {
+    let _ui = UI_GLOBALS_LOCK.lock().unwrap_or_else(|g| g.into_inner());
+    let ctx = egui::Context::default();
+    let mut app = review_fixture();
+    app.request_trash();
+    // Nothing on disk may be touched even if the assertion below fails.
+    app.delete_source
+        .items
+        .retain(|item| item.path.starts_with("/tmp/review/cache"));
+    app.delete_source.items.push({
+        let mut other = app.delete_source.items[0].clone();
+        other.origin = BasketOrigin::Folder;
+        other.path = "/tmp/review/other".into();
+        other
+    });
+    // Keys and drawing share a frame, as in the running app.
+    let press_enter = |app: &mut SpaceApp| {
+        let events = [true, false].map(|pressed| egui::Event::Key {
+            key: Key::Enter,
+            physical_key: Some(Key::Enter),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280., 800.),
+            )),
+            events: events.into(),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            app.handle_keys(ctx);
+            app.ui(ctx);
+        });
+    };
+    for _ in 0..3 {
+        step_ui(&ctx, &mut app, 1280., 800.);
+    }
+    let key = app.delete_source.groups()[0].key.clone();
+    let id = egui::Id::new(("review_group", &key));
+    ctx.memory_mut(|m| m.request_focus(id));
+    step_ui(&ctx, &mut app, 1280., 800.);
+    for open in [true, false, true] {
+        press_enter(&mut app);
+        for _ in 0..2 {
+            step_ui(&ctx, &mut app, 1280., 800.);
+        }
+        assert_eq!(app.delete_source.is_open(&key), open);
+        assert!(ctx.memory(|m| m.has_focus(id)), "the group keeps the focus");
+        assert!(app.confirm_delete && !app.busy);
+    }
+    ctx.memory_mut(|m| m.surrender_focus(id));
+    step_ui(&ctx, &mut app, 1280., 800.);
+    press_enter(&mut app);
+    assert!(
+        app.confirm_delete && !app.busy,
+        "a lost focus must not accept"
+    );
 }
 
 #[test]

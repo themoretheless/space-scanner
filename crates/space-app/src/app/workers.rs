@@ -996,9 +996,9 @@ fn run_delete_cancellable(
             continue;
         }
         let (rule_root, min_age_days) = match &item.origin {
-            super::BasketOrigin::QuickClean { root, min_age_days } => {
-                (root.as_deref(), *min_age_days)
-            }
+            super::BasketOrigin::QuickClean {
+                root, min_age_days, ..
+            } => (root.as_deref(), *min_age_days),
             _ => (None, 0),
         };
         match space_clean::revalidate_path(&item.path, item.is_dir, rule_root, min_age_days, false)
@@ -1329,7 +1329,9 @@ mod permanent_delete_tests {
             item.origin,
             crate::app::BasketOrigin::QuickClean {
                 root: Some(PathBuf::from("/tmp")),
-                min_age_days: 7
+                min_age_days: 7,
+                category: "Caches".into(),
+                caution: false,
             }
         );
     }
@@ -1349,6 +1351,8 @@ mod permanent_delete_tests {
                 origin: crate::app::BasketOrigin::QuickClean {
                     root: Some(dir.path().to_path_buf()),
                     min_age_days: 3,
+                    category: "cache".into(),
+                    caution: false,
                 },
             }],
             space_clean::DeleteMethod::Trash,

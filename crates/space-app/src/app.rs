@@ -46,6 +46,8 @@ mod file_dialog;
 use file_dialog::{FileAction, FileDialog};
 #[cfg(target_os = "macos")]
 mod recovery;
+mod review_groups;
+pub(crate) use review_groups::{ReviewGroup, ReviewKey};
 mod ui;
 mod workers;
 
@@ -70,40 +72,10 @@ pub(crate) enum BasketOrigin {
     QuickClean {
         root: Option<PathBuf>,
         min_age_days: u64,
+        category: String,
+        /// Found by a rule of the "Worth a look" lane rather than the "Without risk" one.
+        caution: bool,
     },
-}
-
-#[derive(Default)]
-struct QueueGroup {
-    count: usize,
-    bytes: u64,
-}
-
-#[derive(Default)]
-struct QueueSummary {
-    folders: QueueGroup,
-    downloads: QueueGroup,
-    quick: QueueGroup,
-    directories: usize,
-    bytes: u64,
-}
-
-impl QueueSummary {
-    fn of(items: &[BasketItem]) -> Self {
-        let mut summary = Self::default();
-        for item in items {
-            summary.directories += usize::from(item.is_dir);
-            summary.bytes = summary.bytes.saturating_add(item.bytes);
-            let group = match &item.origin {
-                BasketOrigin::Folder => &mut summary.folders,
-                BasketOrigin::Download => &mut summary.downloads,
-                BasketOrigin::QuickClean { .. } => &mut summary.quick,
-            };
-            group.count += 1;
-            group.bytes = group.bytes.saturating_add(item.bytes);
-        }
-        summary
-    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -115,6 +87,10 @@ pub(crate) struct DeleteSource {
     direct: bool,
     review_only: bool,
     by_path: bool,
+    /// Set once the person works inside the dialog. A bare Enter then no longer accepts
+    /// it: the control that had the focus may have just gone away.
+    explicit: bool,
+    review: review_groups::GroupState,
 }
 
 pub(crate) fn basket_total_bytes(items: &[BasketItem]) -> u64 {
@@ -853,7 +829,7 @@ impl SpaceApp {
             }
         }
         if enter {
-            if self.confirm_delete && widget_input {
+            if self.confirm_delete && (widget_input || self.delete_source.explicit) {
                 // Let a focused sort, inspect or remove control handle Enter.
                 return;
             }
